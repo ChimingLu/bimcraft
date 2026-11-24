@@ -7,6 +7,10 @@
 import { wallMap } from './model-arcs.js';
 import { wallPieces, inPoly, segDist } from './model-plan.js';
 import { hatchSegments } from './drafting.js';
+import { layerBands, cleanJunction, subtractConvex, segmentOutside } from './walls/layerjoin.js';   // 0.9 WT.5 (walls-join-10): layer priority at junctions
+import { deriveJoins } from './walls/joins.js';
+import { lodBand } from './walls/lod.js';   // 0.10 BK.15 (bk-r3-types-10): the LOD-driven sketch display
+import { cross2 as cross, sub2 as sub } from './geom-vec.js';   // shared helpers (0.11 PERF.74)
 
 export const PLAN_DETAILS = ['coarse', 'medium', 'fine'];
 // Rendering chord error, not a model tolerance. Analytic layer offsets are exact.
@@ -75,14 +79,29 @@ function mappedPath(points, map, closed = false) {
 
 /** Returns scene wall rows; invalid/unknown recipes keep the envelope only and
  * carry a diagnostic. No defaults stand in for an unsupported authored record.
+ * `priority` (0.9 WT.5; off unless asked, the plan asks for it): clean the layers at junctions by layer priority (cleanLayerJoins below).
  */
-export function wallPlanGraphics(walls, outlines, openings, materials, { detail = 'coarse', cutZ = 1200, scale = 50, keyBase = 0 } = {}) {
+/** 0.10 BK.15: the look of a sketch-stage wall (its type tagged LOD 100 or 200): ONE band, white, diagonal hatch. Not a material. */
+export const SKETCH_BAND = { fill: 'diagonal', color: '#ffffff', fillColor: '#555555', spacing: 2 };
+export const isSketchWall = (wall) => lodBand(wall?.assembly?.lod) === 'generic';
+export function wallPlanGraphics(walls, outlines, openings, materials, { detail = 'coarse', cutZ = 1200, scale = 50, keyBase = 0, priority = false, sketch = true } = {}) {
   if (!PLAN_DETAILS.includes(detail)) throw new Error('Invalid plan detail')   // i18n-ignore: a programming error (callers pass PLAN_DETAILS);
   const byMaterial = new Map((materials || []).map(m => [m.id, m]));
-  return walls.map(wall => {
+  const hatchOf = (polys, fill) => detail === 'fine' && ['diagonal', 'crosshatch'].includes(fill) ? polys.flatMap(p => hatchSegments(p, [], fill === 'crosshatch' ? 'cross' : 'diagonal', (scale || 50) / 75)) : [];
+  const rows = walls.map(wall => {
     const poly = outlines.get(wall.guid) || [], ops = openings.filter(o => o.wall === wall.id);
     const row = { key: keyBase + wall.id, guid: wall.guid, poly, pieces: poly.length ? wallPieces(wall, poly, ops, cutZ) : [] };
     const layers = wall.assembly?.layers;
+    // 0.10 BK.15: a sketch-stage wall is one hatched band at every detail level: no layers, no layer lines, whatever its type holds.
+    // Geometry light, data complete: the wall, its type, its thickness and its quantities are the same element as ever.
+    if (sketch && poly.length && isSketchWall(wall)) {
+      const polys = row.pieces.filter(p => p?.length >= 3);
+      row.sketch = true;
+      row.layers = [{ index: 0, materialId: null, kind: 'material', thickness: wall.t, from: wall.t / 2, to: -wall.t / 2, polys, fill: SKETCH_BAND.fill, color: SKETCH_BAND.color, fillColor: SKETCH_BAND.fillColor,
+        hatch: polys.flatMap(p => hatchSegments(p, [], 'diagonal', SKETCH_BAND.spacing * (scale || 50) / 75)) }];
+      row.boundaries = [];
+      return row;
+    }
     if (detail === 'coarse' || !poly.length) return row;
     if (!materials || !layers?.length || layers.some(l => !Number.isFinite(l.t) || l.t < 0 || (l.kind !== 'cavity' && !byMaterial.has(l.materialId))) || Math.abs(layers.reduce((s, l) => s + l.t, 0) - wall.t) > 0.005) {
       row.graphicWarning = 'unavailable'; return row;
@@ -105,7 +124,7 @@ export function wallPlanGraphics(walls, outlines, openings, materials, { detail 
       const end = off - sign * layer.t, material = byMaterial.get(layer.materialId);
       const polys = layer.t === 0 ? [] : pieces.map(p => clip(clip(p, 1, Math.min(off, end), 1), 1, Math.max(off, end), -1)).filter(p => p.length >= 3).map(p => mappedPath(p, map, true));
       const fill = layer.kind === 'cavity' ? 'none' : material.fill;
-      const hatch = detail === 'fine' && ['diagonal', 'crosshatch'].includes(fill) ? polys.flatMap(p => hatchSegments(p, [], fill === 'crosshatch' ? 'cross' : 'diagonal', (scale || 50) / 75)) : [];
+      const hatch = hatchOf(polys, fill);
       row.layers.push({ index, materialId: layer.materialId, kind: layer.kind, thickness: layer.t, from: off, to: end, polys, fill, color: material?.color, fillColor: material?.fillColor, hatch });
       if (index > 0 && layer.t > 0 && !boundaries.has(off)) boundaries.set(off, { offset: off });
       if (layer.t === 0) boundaries.set(off, { offset: off, membrane: true, color: material.fillColor });
@@ -120,6 +139,61 @@ export function wallPlanGraphics(walls, outlines, openings, materials, { detail 
     }
     return row;
   });
+  if (priority && detail !== 'coarse') cleanLayerJoins(rows, walls, outlines, hatchOf);
+  return rows;
+}
+
+/**
+ * 0.9 WT.5 (walls-join-10): layer priority at junctions (walls/layerjoin.js, shared with CadCraft plan walls): at an L, T or X of two
+ * straight walls whose layers are drawn, the stronger layer cuts the weaker, so cores join to cores and a finish stops against the
+ * stronger layer. Display only: the envelope (row.poly, row.pieces), the join record and the model are not touched. Each row's layer
+ * polygons lose what another wall's layer took (`cuts`) and gain what its own layers took (`adds`); its boundary lines are interrupted
+ * inside the cuts; the junction's own lines come as one more entry of row.boundaries ({ join: true, paths }), so the screen, the plan PDF and
+ * the sheets draw them like every other layer line. Left as before: junctions with a curved wall, nodes of three walls or more, walls whose
+ * layers are not drawn (graphicWarning), membranes (lines of no thickness: only interrupted, never carried on).
+ * Rows that take part say so: row.layerJoins = how many junctions were cleaned at this wall.
+ */
+function cleanLayerJoins(rows, walls, outlines, hatchOf) {
+  const rowOf = new Map(rows.map(r => [r.guid, r])), wallOf = new Map(walls.map(w => [w.guid, w]));
+  const can = g => { const w = wallOf.get(g), r = rowOf.get(g), poly = outlines.get(g); return !!(w && r?.layers && !r.sketch && !w.bulge && poly?.ends && w.assembly?.layers); };
+  // the joins: the file's records when the walls carry them (readWalls), else what the geometry says (a file with no records yet)
+  const recs = new Map();
+  if (walls.some(w => w.joins)) {
+    for (const w of walls) for (const j of w.joins || []) if (!recs.has(j.key)) recs.set(j.key, { key: j.key, kind: j.kind, a: { guid: w.guid, pos: j.pos }, b: { guid: j.other, pos: j.otherPos }, through: j.style ? (j.through ? w.guid : j.other) : null });
+  } else for (const r of deriveJoins(walls.map(w => ({ guid: w.guid, a: w.a, b: w.b, t: w.t, bulge: w.bulge, joinOff: w.joinOff })))) recs.set(r.key, { ...r, through: null });
+  // an end that takes part in more than one join is a node of three walls or more (or a corner on another wall's side): left alone
+  const endUse = new Map();
+  for (const r of recs.values()) for (const x of [r.a, r.b]) if (x.pos !== 'mid') endUse.set(x.guid + ':' + x.pos, (endUse.get(x.guid + ':' + x.pos) || 0) + 1);
+  const side = (x) => {
+    const w = wallOf.get(x.guid), end = x.pos === 'start' ? 'a' : x.pos === 'end' ? 'b' : null, poly = outlines.get(x.guid);
+    return { key: w.guid, a: w.a, b: w.b, bands: layerBands(w.assembly.layers, w.extSide), body: poly, end, face: end ? poly.ends[end] : null };
+  };
+  const cuts = new Map(), touched = new Set();
+  for (const r of recs.values()) {
+    if (!can(r.a.guid) || !can(r.b.guid)) continue;
+    if ([r.a, r.b].some(x => x.pos !== 'mid' && endUse.get(x.guid + ':' + x.pos) !== 1)) continue;
+    const A = wallOf.get(r.a.guid), B = wallOf.get(r.b.guid);
+    const through = r.kind !== 'X' ? null : r.through || (B.t > A.t + 1e-6 ? B.guid : A.guid);   // an X: the stored continuous wall, else the thicker, else the first
+    const j = cleanJunction({ kind: r.kind, walls: [side(r.a), side(r.b)], through });
+    if (!j.adds.length && !j.cuts.length && !j.lines.length) continue;
+    for (const c of j.cuts) { if (!cuts.has(c.wall)) cuts.set(c.wall, []); cuts.get(c.wall).push(c.poly); }
+    for (const g of [r.a.guid, r.b.guid]) { const row = rowOf.get(g); row.layerJoins = (row.layerJoins || 0) + 1; touched.add(g); }
+    const first = rowOf.get(r.a.guid);
+    if (j.lines.length) { let b = first.boundaries.find(x => x.join); if (!b) { b = { join: true, paths: [] }; first.boundaries.push(b); } for (const l of j.lines) b.paths.push(l); }
+    for (const a of j.adds) { const row = rowOf.get(a.wall), layer = row.layers.find(l => l.index === a.band); if (layer) (layer.added ||= []).push(a.poly); }
+  }
+  for (const g of touched) {
+    const row = rowOf.get(g), mine = cuts.get(g) || [];
+    for (const layer of row.layers) {
+      for (const c of mine) layer.polys = layer.polys.flatMap(p => subtractConvex(p, c));
+      if (layer.added) { layer.polys.push(...layer.added); delete layer.added; }
+      layer.hatch = hatchOf(layer.polys, layer.fill);
+    }
+    if (mine.length) for (const b of row.boundaries) {
+      if (b.join) continue;
+      b.paths = b.paths.flatMap(path => { let segs = [path]; if (path.length !== 2) return segs; for (const c of mine) segs = segs.flatMap(s => segmentOutside(s, c)); return segs; });
+    }
+  }
 }
 
 // Shared primitives for every output. Cavities and fill:none emit no paint.
@@ -150,9 +224,39 @@ export function wallPlanEdges(rows) {
       if (a.x0 <= b.x1 + 1e-6 && a.x1 >= b.x0 - 1e-6 && a.y0 <= b.y1 + 1e-6 && a.y1 >= b.y0 - 1e-6) { seen.add(j); group.push(j); }
     }
     if (group.length === 1) out.push(pieces[i]);
-    else out.push(...unionEdges(group.map(j => pieces[j])));
+    else for (const e of unionEdges(group.map(j => pieces[j]))) out.push(e);
   }
   return out;
+}
+
+/** #1995: for each edge, the edges (by index, ascending, itself too) whose boxes grown by 1e-6 of their length + 1e-9 meet its own. */
+function edgeNeighbours(edges) {
+  const n = edges.length, bx = new Float64Array(n * 4); let sum = 0;
+  for (let i = 0; i < n; i++) { const [a, b] = edges[i], L = Math.hypot(b[0] - a[0], b[1] - a[1]), m = 1e-6 * L + 1e-9; bx[4 * i] = Math.min(a[0], b[0]) - m; bx[4 * i + 1] = Math.min(a[1], b[1]) - m; bx[4 * i + 2] = Math.max(a[0], b[0]) + m; bx[4 * i + 3] = Math.max(a[1], b[1]) + m; sum += L; }
+  const all = () => edges.map(() => edges.map((_, j) => j));
+  if (!(sum > 0) || !bx.every(Number.isFinite)) return all();
+  const cell = Math.max(sum / n, 1e-3), cx = v => Math.floor(v / cell), grid = new Map(), wide = [];
+  for (let i = 0; i < n; i++) { const x0 = cx(bx[4 * i]), y0 = cx(bx[4 * i + 1]), x1 = cx(bx[4 * i + 2]), y1 = cx(bx[4 * i + 3]); if ((x1 - x0 + 1) * (y1 - y0 + 1) > 4096) { wide.push(i); continue; } for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) { const k = x + ',' + y; let l = grid.get(k); if (!l) grid.set(k, (l = [])); l.push(i); } }
+  const meet = (i, j) => bx[4 * i] <= bx[4 * j + 2] && bx[4 * j] <= bx[4 * i + 2] && bx[4 * i + 1] <= bx[4 * j + 3] && bx[4 * j + 1] <= bx[4 * i + 3];
+  const seen = new Int32Array(n).fill(-1), out = [];
+  for (let i = 0; i < n; i++) {
+    const js = [], take = j => { if (seen[j] !== i) { seen[j] = i; if (meet(i, j)) js.push(j); } };
+    const x0 = cx(bx[4 * i]), y0 = cx(bx[4 * i + 1]), x1 = cx(bx[4 * i + 2]), y1 = cx(bx[4 * i + 3]);
+    if ((x1 - x0 + 1) * (y1 - y0 + 1) > 4096) for (let j = 0; j < n; j++) take(j);
+    else { for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) for (const j of grid.get(x + ',' + y) || []) take(j); for (const j of wide) take(j); }
+    out.push(js.sort((p, q) => p - q));
+  }
+  return out;
+}
+/** #1995: p → inside any of the polygons (inPoly, even-odd), testing only the polygons whose box holds p: outside its box a point never is. */
+function insideOf(polys) {
+  const boxes = polys.map(p => { let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; for (const q of p) { if (q[0] < x0) x0 = q[0]; if (q[0] > x1) x1 = q[0]; if (q[1] < y0) y0 = q[1]; if (q[1] > y1) y1 = q[1]; } return [x0, y0, x1, y1]; });
+  if (!boxes.every(b => b.every(Number.isFinite))) return p => polys.some(poly => inPoly(...p, poly));
+  let sum = 0; for (const b of boxes) sum += Math.max(b[2] - b[0], b[3] - b[1]);
+  const cell = Math.max(sum / Math.max(boxes.length, 1), 1e-3), cx = v => Math.floor(v / cell), grid = new Map(), wide = [];
+  boxes.forEach((b, i) => { const x0 = cx(b[0]), y0 = cx(b[1]), x1 = cx(b[2]), y1 = cx(b[3]); if ((x1 - x0 + 1) * (y1 - y0 + 1) > 4096) { wide.push(i); return; } for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) { const k = x + ',' + y; let l = grid.get(k); if (!l) grid.set(k, (l = [])); l.push(i); } });
+  const hold = (i, x, y) => { const b = boxes[i]; return x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3] && inPoly(x, y, polys[i]); };
+  return ([x, y]) => { for (const i of grid.get(cx(x) + ',' + cx(y)) || []) if (hold(i, x, y)) return true; for (const i of wide) if (hold(i, x, y)) return true; return false; };
 }
 
 // Drawing union boundaries without node-grid quantization. The room loop walker's
@@ -160,12 +264,24 @@ export function wallPlanEdges(rows) {
 // Open segments do not need that topology; endpoints retain binary64 coordinates.
 function unionEdges(polys) {
   const edges = polys.flatMap(p => p.map((a, i) => [a, p[(i + 1) % p.length]]));
-  const cross = (a, b) => a[0] * b[1] - a[1] * b[0], sub = (a, b) => [a[0] - b[0], a[1] - b[1]];
-  const inside = p => polys.some(poly => inPoly(...p, poly)), out = [];
-  for (const [a, b] of edges) {
+  // #1995: a big group (a whole level of walls) went every edge against every edge, every polygon per piece and every line found per new
+  // line: 6 s of a 3,400-wall set. The same tests now run only where they can pass (an edge whose grown box meets this one's; a polygon whose
+  // box holds the point; a line with an end in the next 1e-7 cells): the same lines in the same order. Small groups keep the plain loops.
+  const big = edges.length > 64;
+  const others = big ? edgeNeighbours(edges) : null;
+  const inside = big ? insideOf(polys) : (p => polys.some(poly => inPoly(...p, poly))), out = [];
+  const seenAt = big ? new Map() : null, cellK = (p, dx, dy) => (Math.floor(p[0] * 1e7) + dx) + ',' + (Math.floor(p[1] * 1e7) + dy);
+  const dupe = (p, q, near) => {
+    if (!big) return out.some(([x, y]) => (near(p, x) && near(q, y)) || (near(p, y) && near(q, x)));
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (const [x, y] of seenAt.get(cellK(p, dx, dy)) || []) if ((near(p, x) && near(q, y)) || (near(p, y) && near(q, x))) return true;
+    return false;
+  };
+  const keep = (p, q) => { out.push([p, q]); if (big) for (const r of [p, q]) { const k = cellK(r, 0, 0); let l = seenAt.get(k); if (!l) seenAt.set(k, (l = [])); if (!l.includes(out[out.length - 1])) l.push(out[out.length - 1]); } };
+  for (let ei = 0; ei < edges.length; ei++) {
+    const [a, b] = edges[ei];
     const d = sub(b, a), L = Math.hypot(...d); if (L < 1e-9) continue;
     const cuts = [0, 1];
-    for (const [c, e] of edges) {
+    for (const [c, e] of (big ? others[ei].map(j => edges[j]) : edges)) {
       const v = sub(e, c), ca = sub(c, a), den = cross(d, v);
       if (Math.abs(den) < 1e-12 * L * Math.hypot(...v)) {
         if (Math.abs(cross(ca, d)) > 1e-7 * L) continue;
@@ -182,7 +298,7 @@ function unionEdges(polys) {
       if (inside(mid.map((v, j) => v + n[j])) === inside(mid.map((v, j) => v - n[j]))) continue;
       const p = a.map((v, j) => v + d[j] * t0), q = a.map((v, j) => v + d[j] * t1);
       const near = (x, y) => Math.hypot(x[0] - y[0], x[1] - y[1]) < 1e-7;
-      if (!out.some(([x, y]) => (near(p, x) && near(q, y)) || (near(p, y) && near(q, x)))) out.push([p, q]);
+      if (!dupe(p, q, near)) keep(p, q);
     }
   }
   return out;

@@ -34,13 +34,14 @@
  * column nothing goes below (the `bases` rule, or a support of the user's own at that point). Releases: every beam end
  * follows `beamEnds`, members (braces) `braces`; `ends` (by GlobalId) overrides.
  */
-import { addPlates } from './frame/plate-bim.js';   // 0.8 SU.1056 step 2 (concrete-08): concrete slabs and walls as plates
+import { addPlates, floorLoadCases } from './frame/plate-bim.js';   // 0.8 SU.1056 step 2 (concrete-08): concrete slabs and walls as plates
 import { cleanFrame, sectionOf, torsionJ, polySection, STEEL, RELEASES, FORMAT, VERSION } from './frame/frame-model.js';
 import { solveFrame } from './frame/frame-solve.js';
 import { cleanConcrete, concreteMaterial, stiffnessFactor, diaphragmsOf } from './frame/frame-concrete.js';   // 0.8 SU.1056
 import { cleanAnalysis } from './frame/frame-panel.js';
 import { op } from './model-ops.js';
 import { findSection } from './shapes/sections.js';
+import { add3 as add, cross3 as cross, dot3 as dot, len3 as len, scale3 as mul, sub3 as sub, unit3 as norm } from './geom-vec.js';   // shared helpers (0.11 PERF.74; tools/perf/util-copies.mjs)
 
 export const ANALYSIS_PSET = 'CadCraft_Analysis';
 export const MERGE_TOL = 10;          // mm: points this close are one node
@@ -53,13 +54,6 @@ const MATS = {
 };
 export const materialKind = (name) => (/concrete|beton|béton|hormig[oó]n|cement/i.test(name || '') ? 'concrete' : /wood|timber|glulam|lumber|madera|holz|\bclt\b/i.test(name || '') ? 'timber' : 'steel');
 
-const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const mul = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
-const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-const len = (a) => Math.hypot(a[0], a[1], a[2]);
-const norm = (a) => { const l = len(a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
 const I4 = () => ({ X: [1, 0, 0], Y: [0, 1, 0], Z: [0, 0, 1], O: [0, 0, 0] });
 const apply = (M, p) => add(add(add(M.O, mul(M.X, p[0])), mul(M.Y, p[1])), mul(M.Z, p[2] || 0));
 const applyDir = (M, d) => add(add(mul(M.X, d[0]), mul(M.Y, d[1])), mul(M.Z, d[2] || 0));
@@ -69,7 +63,7 @@ const txt = (s, max = 60) => String(s ?? '').replace(/[\u0000-\u001f\u007f]/g, '
 /**
  * Is this IFC I-shape a rolled section? (0.7 SU.878, honesty-fixes.) IFC has no "rolled" flag, so a profile counts as rolled
  * only when its name (ProfileName, else the element's ObjectType) is a hot-rolled I-shape of the shared section table
- * (shapes/sections.js: AISC W and S, EN 10365 IPE, HEA, HEB; "IPE 300", "W12x26", "HE 200 A" all match) AND the file's
+ * (shapes/sections.js: AISC W and S, EN 10365 IPE, HEA, HEB, UK UB, UC; "IPE 300", "W12x26", "HE 200 A" all match) AND the file's
  * d, bf, tw and tf agree with that row within 1 % (at least 0.5 mm). Anything else (a plate girder, a custom name, a
  * renamed or edited size) stays welded, which the Design checks report as "not checked". Exported for the tests.
  */
@@ -79,7 +73,7 @@ export function rolledIShape(names, dims) {
     let key = raw.replace(/\s+/g, '').toUpperCase();
     key = key.replace(/^HE(\d+)([AB])$/, 'HE$2$1');            // "HE200A" (the older European way) → "HEA200"
     const row = findSection(key);
-    if (!row || row.kind !== 'I' || !['W', 'S', 'IPE', 'HEA', 'HEB'].includes(row.family)) continue;
+    if (!row || row.kind !== 'I' || !['W', 'S', 'IPE', 'HEA', 'HEB', 'UB', 'UC'].includes(row.family)) continue;
     const near = (a, b) => Number.isFinite(a) && Math.abs(a - b) <= Math.max(0.5, 0.01 * b);
     if (near(dims.d, row.d) && near(dims.bf, row.bf) && near(dims.tw, row.tw) && near(dims.tf, row.tf)) return row.name;
   }
@@ -494,6 +488,7 @@ export function frameOfElements(elements, analysis, { name = '', slabs = [], wal
     const pl = addPlates(raw, { slabs, walls }, { fc: A.concrete?.mat?.fc ?? 28, size: 0 });
     for (const x of pl.skipped) skipped.push({ id: x.id, why: x.why });
     if (pl.plates?.length) notes.push({ key: 'frame.note.ifc-plates', n: pl.plates.length });
+    floorLoadCases(raw, A.cases);   // 0.9 SU.1056: the pressures typed for the slabs (the Floor load box of the panel)
   }
   const { model, warnings } = cleanFrame(raw);
   notes.push({ key: 'frame.note.ifc-elements', n: elements.length });

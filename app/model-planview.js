@@ -35,6 +35,7 @@ import { dimensionFootprint } from './dimension-geometry.js';
 import { PHASE_PLAN } from './phase-pens.js';   // 0.8 EG.59: the plan's phase pens
 import { PadDetector } from './wheel-pad.js';   // 0.8 D7.56 (CadCraft's copy, byte-identical): a trackpad's two-finger swipe pans
 import { panButton, wheelFactor } from './input-mouse.js';   // 0.5 IP.1: buttons and wheel from the input profile
+import { pointInRing as inPoly } from './geom2d.js';   // shared helpers (0.11 PERF.74; tools/perf/util-copies.mjs)
 const TOKENS = ['--ink', '--ink-2', '--line', '--grid', '--grid-minor', '--sheet', '--sheet-2', '--action', '--poche', '--layer-blue', '--layer-red', '--layer-ochre',
   '--layer-green', '--layer-orange', '--layer-magenta', '--layer-violet', '--layer-cyan'];   // 0.6 DF.29: pipe and duct systems' colours
 
@@ -82,6 +83,9 @@ export class PlanView {
   fromCanvas(px, py) { return [(px - this.w / 2) / this.scale + this.cx, (this.h2 / 2 - py) / this.scale + this.cy]; }
   pxToMm(px) { return px / this.scale; }
 
+  /** 0.10 BK.10: a text's size on screen in px: at a view with a scale of its own, its printed size (paper height x scale, as
+   *  the model is zoomed); a view with no scale keeps the fixed screen size `own`. */
+  annoPx(kind, own) { const a = this.scene?.anno; const em = a?.em?.[kind]; return em > 0 ? Math.max(2, Math.round(em * this.scale * 100) / 100) : own; }
   setScene(s) { this.scene = { walls: [], through: [], symbols: [], cut: [], below: [], above: [], rooms: [], dims: [], grids: [], ...s }; this.render(); }
   setOverlay(o) { this.overlay = o; this.render(); }
   setSelection(keys) { this.selection = new Set(keys || []); this.render(); }
@@ -220,7 +224,7 @@ export class PlanView {
     for (const d of this.scene.dims || []) {
       if (!d.key) continue;
       const L = Math.hypot(d.b[0]-d.a[0],d.b[1]-d.a[1]); if (L < 0.001) continue;
-      const n = [-(d.b[1]-d.a[1])/L,(d.b[0]-d.a[0])/L], off = d.off || 0;
+      const n = [-(d.b[1]-d.a[1])/L,(d.b[0]-d.a[0])/L], off = d.offPx !== undefined ? d.offPx / this.scale : d.off || 0;   // 0.10 BK.33: where the line is DRAWN (drawDim), not on the wall's face
       if (segD(x,y,d.a[0]+n[0]*off,d.a[1]+n[1]*off,d.b[0]+n[0]*off,d.b[1]+n[1]*off)<=tol) return d.key;
     }
     for (const w of this.scene.walls) if ((w.pieces || [w.poly]).some((p) => inPoly(x, y, p))) return w.key;
@@ -293,7 +297,10 @@ export class PlanView {
       g.fillStyle = sel(c.key) ? action : poche; g.globalAlpha = sel(c.key) ? 0.35 : 0.8;
       if (c.loops?.length) { g.beginPath(); for (const l of c.loops) { for (let i = 0; i < l.length; i += 2) { const s = S([l[i], l[i + 1]]); if (i) g.lineTo(s.x, s.y); else g.moveTo(s.x, s.y); } g.closePath(); } g.fill('evenodd'); }
       g.globalAlpha = 1;
-      g.strokeStyle = sel(c.key) || hov(c.key) ? action : ink; g.lineWidth = 1.5; segs(c.segs);
+      // 0.9 D8.12-B: a view's pen override on a cut element (any category): its weight, line and colour
+      g.strokeStyle = sel(c.key) || hov(c.key) ? action : (c.pen?.color && C[c.pen.color]) || ink; g.lineWidth = c.pen?.w || 1.5;
+      if (c.pen?.dash && c.pen.dash !== 'solid') g.setLineDash(c.pen.dash === 'dash' ? [8, 4] : [2, 3]);
+      segs(c.segs); g.setLineDash([]);
     }
     // 0.7 BIM-MLWALL: walls of other levels that run up through this one: lighter, never picked (edited on their own level)
     for (const w of this.scene.through || []) {
@@ -346,13 +353,14 @@ export class PlanView {
     this.drawDrafting(g, C, S, sel, hov);   // 0.6 DC.117 (d)
     // dimensions
     g.font = '600 11px system-ui, sans-serif';
-    for (const d of this.scene.dims || []) this.drawDim(g, d, d.key && (this.selection.has(d.key) || this.hover === d.key) ? action : ink2, S);
+    for (const d of this.scene.dims || []) this.drawDim(g, d, d.key && (this.selection.has(d.key) || this.hover === d.key) ? action : (d.pen?.color && C[d.pen.color]) || ink2, S);   // 0.9 D8.12-B: a dimension pen's colour
     // room labels on top
     g.textAlign = 'center'; g.textBaseline = 'middle';
     for (const r of this.scene.rooms || []) {
       if (!r.at || !r.label) continue;
       const s = S(r.at);
-      r.label.forEach((t, i) => { g.font = (i ? '500 11px ' : '700 12px ') + 'system-ui, sans-serif'; g.fillStyle = sel(r.key) ? action : ink; g.fillText(t, s.x, s.y + (i - (r.label.length - 1) / 2) * 15); });
+      const p0 = this.annoPx('room', 12), p1 = this.annoPx('tag', 11);   // 0.10 BK.10: at the view's scale the label is its printed size
+      r.label.forEach((t, i) => { g.font = (i ? '500 ' + p1 + 'px ' : '700 ' + p0 + 'px ') + 'system-ui, sans-serif'; g.fillStyle = sel(r.key) ? action : ink; g.fillText(t, s.x, s.y + (i - (r.label.length - 1) / 2) * p0 * 1.25); });
     }
     this.drawGridBubbles(g, C, S);
     this.drawCrop(g, sheet, ink2, S);
@@ -365,11 +373,13 @@ export class PlanView {
     if (!list.length) return;
     const ink = C['--ink'] || '#111', action = C['--action'] || '#2563eb';
     for (const d of list) {
-      const col = sel(d.key) || hov(d.key) ? action : ink;
+      const col = sel(d.key) || hov(d.key) ? action : (d.pen?.color && C[d.pen.color]) || ink;   // 0.9 D8.12-B: a drafting pen
       if (d.solid && d.rings) { g.beginPath(); for (const r of d.rings) r.forEach((q, i) => { const s = S(q); if (i) g.lineTo(s.x, s.y); else g.moveTo(s.x, s.y); }); g.closePath(); g.fillStyle = col; g.globalAlpha = 0.35; g.fill('evenodd'); g.globalAlpha = 1; }
       if (d.segs?.length) { g.strokeStyle = col; g.lineWidth = 0.75; g.beginPath(); const a = d.segs; for (let i = 0; i < a.length; i += 4) { const p = S([a[i], a[i + 1]]), q = S([a[i + 2], a[i + 3]]); g.moveTo(p.x, p.y); g.lineTo(q.x, q.y); } g.stroke(); }
-      g.strokeStyle = col; g.lineWidth = d.kind === 'hatch' ? 1 : (sel(d.key) ? 2 : 1.25);
+      g.strokeStyle = col; g.lineWidth = d.pen?.w || (d.kind === 'hatch' ? 1 : (sel(d.key) ? 2 : 1.25));
+      if (d.pen?.dash && d.pen.dash !== 'solid') g.setLineDash(d.pen.dash === 'dash' ? [8, 4] : [2, 3]);
       for (const l of d.lines || []) { g.beginPath(); l.forEach((q, i) => { const s = S(q); if (i) g.lineTo(s.x, s.y); else g.moveTo(s.x, s.y); }); if (d.closed) g.closePath(); g.stroke(); }
+      g.setLineDash([]);
     }
   }
   /** 0.6 DC.117: the crop region — the plan outside it veiled in the sheet's colour, a dashed frame on its edge. */
@@ -410,7 +420,7 @@ export class PlanView {
   }
   /** Bubbles: a circle beyond each end the grid shows them at (both / start / end / none), the label inside. */
   drawGridBubbles(g, C, S) {
-    const R = 11;
+    const R = this.annoPx('grid', 11);   // 0.10 BK.10
     for (const x of this.scene.grids || []) {
       if (x.bubbles === 'none') continue;
       const [p, q, u] = this.gridEnds(x, S);
@@ -421,7 +431,7 @@ export class PlanView {
       for (const c of at) {
         g.beginPath(); g.arc(c.x, c.y, R, 0, Math.PI * 2);
         g.fillStyle = C['--sheet'] || '#fff'; g.fill(); g.lineWidth = 1.25; g.strokeStyle = col; g.stroke();
-        g.fillStyle = col; g.font = '700 ' + (x.tag.length > 2 ? 9 : 11) + 'px system-ui, sans-serif';   // i18n-ignore: a CSS font g.textAlign = 'center'; g.textBaseline = 'middle';
+        g.fillStyle = col; g.font = '700 ' + (x.tag.length > 2 ? R * 9 / 11 : R) + 'px system-ui, sans-serif';   // i18n-ignore: a CSS font g.textAlign = 'center'; g.textBaseline = 'middle';
         g.fillText(x.tag, c.x, c.y + 0.5);
       }
     }
@@ -505,8 +515,9 @@ export class PlanView {
     if (ang > Math.PI / 2 || ang <= -Math.PI / 2) ang += Math.PI;
     g.save(); g.translate((a.x + b.x) / 2, (a.y + b.y) / 2); g.rotate(ang);
     g.textAlign = 'center'; g.textBaseline = 'bottom';
+    if (this.scene.anno) g.font = this.annoPx('dimension', 10) + 'px system-ui, sans-serif';   // 0.10 BK.10 // i18n-ignore: a CSS font
     const tw = g.measureText(d.text).width;
-    if (tw + 6 < Math.hypot(b.x - a.x, b.y - a.y)) { g.fillStyle = this.colors()['--sheet'] || '#fff'; g.globalAlpha = 0.85; g.fillRect(-tw / 2 - 2, -15, tw + 4, 13); g.globalAlpha = 1; g.fillStyle = color; g.fillText(d.text, 0, -3); }
+    if (tw + 6 < Math.hypot(b.x - a.x, b.y - a.y)) { g.fillStyle = this.colors()['--sheet'] || '#fff'; g.globalAlpha = 0.85; const th = this.scene.anno ? this.annoPx('dimension', 10) * 1.3 : 13; g.fillRect(-tw / 2 - 2, -2 - th, tw + 4, th); g.globalAlpha = 1; g.fillStyle = color; g.fillText(d.text, 0, -3); }
     g.restore();
   }
   drawOverlay(g, C, S, path) {
@@ -568,14 +579,6 @@ export class PlanView {
   destroy() { this.ro.disconnect(); }
 }
 
-function inPoly(x, y, p) {
-  let inside = false;
-  for (let i = 0, j = p.length - 1; i < p.length; j = i++) {
-    const [xi, yi] = p[i], [xj, yj] = p[j];
-    if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) inside = !inside;
-  }
-  return inside;
-}
 function inLoop(x, y, l) {
   let inside = false;
   for (let i = 0, j = l.length - 2; i < l.length; j = i, i += 2) {

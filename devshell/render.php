@@ -66,6 +66,7 @@ $__build = [
     'manifest' => $__manifest, 'release' => null,
 ];
 Lang::use($__build, $lang !== null && Lang::validLocale($lang) ? $lang : 'zh-TW');
+if ($edition !== null) Lang::record();   // app-lang-boot.js swaps the English by the key that printed it (#cc-lang-printed)
 
 $imports = [];
 foreach ($__manifest['imports'] ?? [] as $spec => $path) $imports[$spec] = $path;
@@ -75,7 +76,7 @@ $__panels = AppBuilds::panels($__build);
 $__wsCfg = AppBuilds::hasWorkspaces($__build) ? AppBuilds::workspaceConfig($__build, $app) : null;
 // menus, keys and mouse: as the site's import map (AppBuilds::headTags), a module may import the engine by its absolute path
 if (AppBuilds::input($__build)) foreach ([AppBuilds::INPUT_ENGINE, AppBuilds::INPUT_SCRIPT] as $__m) $imports[$__m] = $R . ltrim($__m, '/');
-if ($__wsCfg) { $imports['cc-workspace'] = $R . 'assets/js/app-workspace.js'; foreach (AppBuilds::WORKSPACE_MODULES as $__m) $imports[$__m] = $R . ltrim($__m, '/'); }
+if ($__wsCfg) { $imports['cc-workspace'] = $R . 'assets/js/app-workspace.js'; foreach ([...AppBuilds::WORKSPACE_MODULES, ...AppBuilds::WORKSPACE_BLOCK_MODULES] as $__m) $imports[$__m] = $R . ltrim($__m, '/'); }
 $__site = 'https://getcadcraft.com';
 // The edition's own facts for the apps and the shell (0.4 part 2 D.4): features that live only on getcadcraft.com are off.
 $__editionData = $edition === null ? null : [
@@ -183,9 +184,9 @@ ob_start();
 <?php endif; ?>
   <button type="button" class="app-bar-btn app-bar-settings" data-settings-open aria-haspopup="dialog" aria-expanded="false" title="Settings (Ctrl+,)" hidden><i class="bi bi-gear" aria-hidden="true"></i><span class="app-bar-btn-label">Settings</span></button>
   <button type="button" class="app-bar-fs" data-fs-cycle aria-pressed="false" hidden><i class="bi bi-fullscreen" aria-hidden="true"></i><span class="app-bar-fs-label">Full screen</span></button>
-  <form class="space-toggle" method="get" action="<?= $edition === null ? '/' : '' ?>" role="group" aria-label="Drawing space (theme)">
-    <button type="submit" name="space" value="paper" aria-pressed="false" title="Paper space: light theme">Paper</button>
-    <button type="submit" name="space" value="model" aria-pressed="false" title="Model space: dark theme">Model</button>
+  <form class="space-toggle" method="get" action="<?= $edition === null ? '/' : '' ?>" role="group" aria-label="<?= Lang::e('shell.bar.space') ?>">
+    <button type="submit" name="space" value="paper" aria-pressed="false" title="<?= Lang::e('shell.bar.paper.title') ?>"><?= Lang::e('shell.bar.paper') ?></button>
+    <button type="submit" name="space" value="model" aria-pressed="false" title="<?= Lang::e('shell.bar.model.title') ?>"><?= Lang::e('shell.bar.model') ?></button>
   </form>
 </header>
 <?php require "$__appDir/ui.inc"; ?>
@@ -195,6 +196,7 @@ ob_start();
 <?php if ($__editionData !== null): ?>
 <script type="application/json" id="cc-edition"><?= json_embed($__editionData) ?></script>
 <script type="application/json" id="cc-offline"><?= json_embed($__offlineData) ?></script>
+<?= Lang::printedTag() ?>
 <script src="<?= $R ?>assets/js/app-lang-boot.js"></script>
 <?php endif; ?>
 <?php foreach (devshell_shell_js($__panels, $__offlineData !== null) as $__s): ?>
@@ -222,6 +224,10 @@ ob_start();
 <?php if (AppBuilds::devices($__build)): /* input devices (0.8 Track ID): same module and settings as the site */ ?>
 <script type="application/json" id="cc-devices"><?= json_embed(['app' => $app['slug'], 'appName' => $app['name']]) ?></script>
 <script type="module" src="<?= $R ?>assets/js/app-devices-ui.js"></script>
+<?php endif; ?>
+<?php if ($edition !== null && is_file($__appDir . '/addons.js')): /* AK.1: the account's add-ons in a packed page; idle until Studio sets window.ccEdition = 'desktop' (app-addons-account-mount.js) */ ?>
+<script type="application/json" id="cc-addons-account"><?= json_embed(['app' => $app['slug'], 'build' => $__build['url'], 'site' => $__site, 'edition' => 'custom', 'paid' => []]) ?></script>
+<script type="module" src="<?= $R ?>assets/js/app-addons-account-mount.js"></script>
 <?php endif; ?>
 <?php foreach (AppBuilds::extras($__build) as $__x): /* round 2 shell_PART_2: calc sheets, design reasons, running totals, lessons: same modules as the site */ ?>
 <script type="application/json" id="cc-<?= $__x ?>"><?= json_embed(['app' => $app['slug'], 'appName' => $app['name']]) ?></script>

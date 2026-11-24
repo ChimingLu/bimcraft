@@ -69,6 +69,21 @@
   if (chip && window.ccShellT && window.ccShellT.has('shell.bar.desktop')) chip.textContent = window.ccShellT('shell.bar.desktop');
 })();
 
+/* 0.11 PERF.18 (studio-11 -> lead): Studio's start log (startlog.rs) takes two marks, once per window: the app's module has run (DOMContentLoaded comes after every
+ * deferred and module script) and the first view has been painted (two frames after the app says it is ready, else after load). Outside Studio there is no startLog. */
+(function () {
+  'use strict';
+  var log = window.cadcraftDesktop && window.cadcraftDesktop.startLog;
+  if (!log || typeof log.mark !== 'function') return;
+  var mark = function (w) { try { var r = log.mark(w); if (r && typeof r.catch === 'function') r.catch(function () {}); } catch (e) { /* the log is optional */ } };
+  var ran = function () { mark('app module running'); };   // i18n-ignore: protocol word of startlog.rs
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ran, { once: true }); else ran();
+  var painted = false;
+  var paint = function () { if (painted) return; painted = true; requestAnimationFrame(function () { requestAnimationFrame(function () { mark('first drawing paint'); }); }); };   // i18n-ignore: protocol word of startlog.rs
+  window.addEventListener('cc-app-ready', paint, { once: true });
+  if (document.readyState === 'complete') paint(); else window.addEventListener('load', function () { setTimeout(paint, 0); }, { once: true });
+})();
+
 (function () {
   'use strict';
   var T = window.ccShellT;
@@ -419,6 +434,7 @@
     if (!doc.body) doc.documentElement.appendChild(doc.createElement('body'));
     var vp = doc.createElement('meta'); vp.name = 'viewport'; vp.content = 'width=device-width, initial-scale=1'; doc.head.appendChild(vp);
     doc.title = title;
+    try { window.ccTooltips && window.ccTooltips.attach(w); } catch (e) { /* the window keeps the browser's own tips */ }
     document.querySelectorAll('head link[rel~="stylesheet"][href], head style').forEach(function (node) {
       var c;
       if (node.tagName === 'LINK') { c = doc.createElement('link'); c.rel = 'stylesheet'; c.href = node.href; } else { c = doc.createElement('style'); c.textContent = node.textContent; }
@@ -487,4 +503,59 @@
   });
 
   window.ccShellDialogs = { popOut: popOut, popped: function () { return popped.map(function (p) { return p.d; }); }, places: load, nameOf: nameOf, barOf: barOf };
+})();
+
+/* 0.9 FX.86: the "Starting up…" indicator lives in assets/js/app-boot.js, a plain script placed right after the chip in app-bar.inc so it runs
+ * during parsing, not after it (a deferred script started about 2 s late). */
+
+/* 0.9 FX.87: the version / lab build is the title of the area badge (app-bar.inc); app-tooltips.js shows it as the one Bootstrap tooltip. */
+
+/* 2026-11-09 (owner): ONE function sets the tab title for every app. The page's own title (app-shell.inc) is "<App> | CadCraft" on /use and "<App> — Lab | CadCraft" on /lab;
+ * with a document open it becomes  [• ]<document name> — <App>[ — Lab] | CadCraft : the unsaved mark first, a long document name cut in its own text (never the app name or the
+ * suffix), and the "| CadCraft" suffix always last. ccSetDocTitle(name, dirty) with no name puts the plain page title back.
+ * THE PATTERN IS THIS ONE FUNCTION (TITLE_MAX is the cut length). */
+(function () {
+  var TITLE_MAX = 48, base = document.title, SUFFIX = ' | CadCraft';
+  var head = base.slice(-SUFFIX.length) === SUFFIX ? base.slice(0, -SUFFIX.length) : base;
+  window.ccSetDocTitle = function (name, dirty) {
+    var n = String(name == null ? '' : name).trim();
+    if (!n) { document.title = base; return base; }
+    if (n.length > TITLE_MAX) n = n.slice(0, TITLE_MAX - 1).trimEnd() + '…';
+    document.title = (dirty ? '• ' : '') + n + ' — ' + head + SUFFIX;
+    return document.title;
+  };
+})();
+
+/* The bar's panels stack by use (owner 2026-11-22): Problems, Help and the tools panels (Engines, Calculations …) all open docked
+   top-right at the same z-index (1040), so the one LAST in the page won, not the one last clicked. Now whichever was opened or
+   clicked last is on top: each gets z-index 1040 + n as it is shown or pressed. Still below Bootstrap's modals (1050+), so Find
+   and Settings (modal dialogs, top layer) stay above all of them. The lab and release 0.10.1 on (body.shell-bar-next, app-shell.inc);
+   older releases stay as published. */
+(function () {
+  'use strict';
+  var SEL = '.ccp, .cct, .help-panel', BASE = 1040, MAX = 1049, n = 0;
+  function raise(el) {
+    if (!el || el.hidden) return;
+    if (el.style.zIndex && +el.style.zIndex === BASE + n && n) return;   // already on top
+    if (n >= MAX - BASE) {   // renumber the open ones in their current order, so the count never reaches the modals
+      var open = Array.prototype.slice.call(document.querySelectorAll(SEL)).filter(function (p) { return !p.hidden && p.style.zIndex; })
+        .sort(function (a, b) { return +a.style.zIndex - +b.style.zIndex; });
+      n = 0; open.forEach(function (p) { p.style.zIndex = String(BASE + (++n)); });
+    }
+    el.style.zIndex = String(BASE + (++n));
+  }
+  function start() {
+    if (!document.body.classList.contains('shell-bar-next')) return;
+    // pressed: bring that panel up (capture, before the panel's own handlers)
+    document.addEventListener('pointerdown', function (e) { var p = e.target.closest && e.target.closest(SEL); if (p) raise(p); }, true);
+    document.addEventListener('focusin', function (e) { var p = e.target.closest && e.target.closest(SEL); if (p) raise(p); }, true);
+    // shown: a panel whose `hidden` goes away (or that is added shown) comes up on top
+    new MutationObserver(function (list) {
+      list.forEach(function (m) {
+        if (m.type === 'attributes') { if (m.target.matches && m.target.matches(SEL) && !m.target.hidden) raise(m.target); return; }
+        m.addedNodes.forEach(function (node) { if (node.nodeType === 1 && node.matches(SEL) && !node.hidden) raise(node); });
+      });
+    }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['hidden'] });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
 })();

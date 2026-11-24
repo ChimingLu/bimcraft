@@ -15,7 +15,7 @@
  *   setSiteOutline({ storey, points }) → op       the outline drawn on a level's plan (made the site's, in its axes)
  *   placeBuilding({ at, angle }) → op             the building's placement on the site: its origin at `at` (site mm), turned
  *                                                 `angle` degrees; everything in the building moves with it
- *   addLevels({ elevations, height }) → op        levels at these elevations (mm above the building's base; ones already
+ *   addLevels({ elevations, height }) → op        levels at these elevations (mm above the building's base, negative = below the lowest level; ones already
  *                                                 there skipped), named on from the last "Level n"; walls and what follows
  *                                                 them are made again (model-ops.js regenAll)
  *   splitLevels({ total, count }) → op            the building's height `total` split into `count` equal levels from its lowest
@@ -29,14 +29,16 @@ import { polyProblem } from './model-floors.js';
 import { scaleT, round } from './model-write.js';
 import { ids, val, inv4, mul4, apply4 } from './ifc-util.js';
 import { t as tr } from './i18n.js';
+import { ringArea as area } from './geom2d.js';   // shared helpers (0.11 PERF.74; tools/perf/util-copies.mjs)
 
 export const SITE_PSET = 'CadCraft_Site';
+/** Called at the end of setSiteOutline as fn(w, siteId): what follows the outline (BK.104: the building line from setbacks, model-site-constraints.js). */
+export const siteOutlineHooks = [];
 const refuse = (key) => { throw Object.assign(new Error(key), { key }); };
 const I4 = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 const worldMm = (w, lp) => (lp ? scaleT(w.api.GetWorldTransformMatrix(w.mid, lp), w.unitMm) : I4);
 const ptsText = (p) => p.map((q) => round(q[0], 3) + ',' + round(q[1], 3)).join(';');
 const ptsOf = (s) => String(s || '').split(';').map((x) => x.split(',').map(Number)).filter((q) => q.length === 2 && q.every(Number.isFinite));
-const area = (p) => { let s = 0; for (let i = 0; i < p.length; i++) { const a = p[i], b = p[(i + 1) % p.length]; s += a[0] * b[1] - a[1] * b[0]; } return s / 2; };
 
 function aggParent(w, child) {
   for (const rid of ids(w.api, w.mid, 'IFCRELAGGREGATES')) {
@@ -120,6 +122,7 @@ export function setSiteOutline({ storey, points }) {
     const A = Math.abs(area(pts)), P = pts.reduce((sum, a, i) => { const b = pts[(i + 1) % pts.length]; return sum + Math.hypot(b[0] - a[0], b[1] - a[1]); }, 0);
     w.upsertQto(sid, 'Qto_SiteBaseQuantities', [['GrossPerimeter', 'length', P], ['GrossArea', 'area', A]]);
     w.upsertPset(sid, SITE_PSET, [['Points', 'IFCTEXT', ptsText(pts.map((q) => [w.u(q[0]), w.u(q[1])]))]]);
+    for (const h of siteOutlineHooks) h(w, sid);
     return { id: sid, ids: [sid] };
   });
 }
@@ -149,6 +152,13 @@ const levelName = (levels, n) => {
   return tr('new.level', { n: k });
 };
 
+const belowName = (levels) => {
+  let n = levels.filter((l) => l.elevation < -0.5).length + 1;
+  const used = new Set(levels.map((l) => l.name));
+  while (used.has(tr('new.level.below', { n }))) n++;
+  return tr('new.level.below', { n });
+};
+
 export function addLevels({ elevations, height }) {
   const want = [...new Set(elevations.map((e) => Math.round(e * 1000) / 1000))].sort((a, b) => a - b);
   const guids = [];
@@ -157,13 +167,17 @@ export function addLevels({ elevations, height }) {
     let levels = readLevels(w);
     const base = levels.length ? levels[0].elevation : 0;
     const made = new Map(), out = [];
-    want.forEach((e, i) => {
-      const z = base + e;
+    // below the lowest level the one nearest it is made first, so it is the one named Level -1
+    const order = want.map((e, i) => i).sort((a, b) => (want[a] < 0 && want[b] < 0 ? want[b] - want[a] : want[a] - want[b]));
+    order.forEach((i) => {
+      const e = want[i], z = base + e;
       if (readLevels(w).some((l) => Math.abs(l.elevation - z) < 1)) return;
       levels = readLevels(w);
-      const next = want[i + 1] !== undefined ? want[i + 1] - e : (height > 0 ? height : (levels[levels.length - 1]?.height || 3000));
+      // below the lowest level (a negative height) the new level reaches up to the next level there is, new or old
+      const above = e < 0 ? [...want.slice(i + 1).map((x) => base + x), ...levels.map((l) => l.elevation)].filter((x) => x > z + 0.5) : [];
+      const next = above.length ? Math.min(...above) - z : want[i + 1] !== undefined ? want[i + 1] - e : (height > 0 ? height : (levels[levels.length - 1]?.height || 3000));
       if (!guids[i]) guids[i] = val(w.guid());
-      const r = addLevel(w, { name: levelName(levels, levels.length + 1), elevation: z, height: Math.max(1000, next), guid: guids[i] });
+      const r = addLevel(w, { name: e < 0 ? belowName(levels) : levelName(levels, levels.length + 1), elevation: z, height: Math.max(1000, next), guid: guids[i] });
       made.set(r.guid, r.id); out.push(r.id);
     });
     if (!out.length) refuse('model.err.lv.none');
@@ -176,7 +190,7 @@ export function splitLevels({ total, count }) {
   const T = Number(total), n = Math.floor(Number(count));
   const guids = [];
   return op((w) => {
-    if (!(T >= 1000 * n) || !(n >= 1) || n > 200) refuse('model.err.lv.split');
+    if (!(T >= 10 * n) || !(n >= 1) || n > 200) refuse('model.err.lv.split');   // 0.10 BK.73: was 1 m a level (practice); under 10 mm there is no level. Under 1 m is advice
     const levels = readLevels(w), order = levels.map((l) => l.guid);   // in their order now: moving one never reorders the rest
     const base = levels.length ? levels[0].elevation : 0, h = T / n;
     const made = new Map(), out = [];

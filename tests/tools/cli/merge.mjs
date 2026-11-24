@@ -14,6 +14,9 @@
  * CadCraft drawings (.dwg, .dxf) merge too, object by object (tools/cli/merge/cad-merge.mjs; objects are matched by the stable key each one carries):
  *   *.dwg merge=cadcraft    *.dxf merge=cadcraft
  *
+ * BimCraft models (.ifc) merge too, object by object (tools/cli/merge/ifc-merge.mjs; objects are matched by GlobalId):
+ *   *.ifc merge=cadcraft
+ *
  * git:  .gitattributes   *.takeoff.json merge=cadcraft     git config merge.cadcraft.driver "node /path/to/tools/cli/merge.mjs %O %A %B"
  */
 import fs from 'node:fs';
@@ -22,6 +25,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { mergeJson } from './merge/json-merge.mjs';
 import { mergeCad } from './merge/cad-merge.mjs';
 import { mergePdf } from './merge/pdf-merge.mjs';
+import { mergeIfc, isIfc } from './merge/ifc-merge.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const APPS = path.join(ROOT, 'public_html/assets/apps');
@@ -31,9 +35,10 @@ const imp = (rel) => import(pathToFileURL(path.join(APPS, rel)).href);
 export const FORMATS = {
   'takeoffcraft-project': { volatile: ['savedAt'], maxKeys: ['seq'], read: async () => { const m = await imp('takeoffcraft/dev/model.js'); return (o) => m.readProject(o); } },
   detailcraft: { volatile: [], maxKeys: ['seq'], read: async () => { const m = await imp('detailcraft/dev/model.js'); return (o) => m.readModel(JSON.stringify(o)); } },
-  modelcraft: { volatile: ['view.cam'], maxKeys: ['nextId'], read: async () => { const m = await imp('modelcraft/dev/model.js'); return (o) => new m.Model().load(o); } },
+  modelcraft: { volatile: ['view.cam'], maxKeys: ['nextId', 'defs[*].next'], numericIds: true, read: async () => { const m = await imp('modelcraft/dev/model.js'); return (o) => new m.Model().load(o); } },
   partcraft: { volatile: [], maxKeys: ['seq'], read: async () => { const m = await imp('partcraft/dev/part.js'); return (o) => m.readPart(JSON.stringify(o)); } },
-  'civilcraft-project': { volatile: ['saved'], maxKeys: ['seq'], read: async () => { const { readProject } = await (await import('./merge/civil-load.mjs')).loadCivil(); return (o) => readProject(o); } },
+  'civilcraft-project': { volatile: ['saved', 'pair'], maxKeys: ['seq'],   // pair (71.27): the record of the IFC saved beside it (its hash, its save time), rewritten by every save: ours, as the IFC beside the merged file is (0.11 DC.27)
+    read: async () => { const { readProject } = await (await import('./merge/civil-load.mjs')).loadCivil(); return (o) => readProject(o); } },
   'markupcraft-markups': { volatile: ['saved'], maxKeys: [], read: async () => { const m = await imp('markupcraft/dev/sidecar.js'); return (o) => { const r = m.readSidecar(o); return r.ok ? r : { ok: false, error: r.why }; }; } },   // 0.8 H5: <name>.markups.json
 };
 
@@ -68,7 +73,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   if (!isJson(of)) {   // a PDF (MarkupCraft's markups), else a drawing: DWG or DXF
     const bytes = (f) => new Uint8Array(fs.readFileSync(f));
     const isPdf = fs.readFileSync(of).subarray(0, 5).toString('latin1') === '%PDF-';
-    const r = isPdf ? await mergePdf(fs.existsSync(bf) ? bytes(bf) : new Uint8Array(), bytes(of), bytes(tf)) : await mergeCad(fs.existsSync(bf) ? bytes(bf) : new Uint8Array(), bytes(of), bytes(tf));
+    const isIfcFile = !isPdf && isIfc(bytes(of));
+    const r = isIfcFile ? await mergeIfc(fs.existsSync(bf) ? bytes(bf) : new Uint8Array(), bytes(of), bytes(tf)) : isPdf ? await mergePdf(fs.existsSync(bf) ? bytes(bf) : new Uint8Array(), bytes(of), bytes(tf)) : await mergeCad(fs.existsSync(bf) ? bytes(bf) : new Uint8Array(), bytes(of), bytes(tf));
     if (r.code === 2) { console.error(r.error); process.exit(2); }
     fs.writeFileSync(flag('--out') || of, r.bytes);
     const lines = [`${r.format}: ${r.conflicts.length ? r.conflicts.length + ' conflict(s)' : 'merged cleanly'}`, ...r.notes];

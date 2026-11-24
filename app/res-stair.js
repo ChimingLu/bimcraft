@@ -28,6 +28,8 @@ import { planLoops } from './model-rooms.js';
 import { railingParts, railingItems } from './res-railing.js';
 import { ids, val, inv4, mul4, apply4 } from './ifc-util.js';
 import { t as tr } from './i18n.js';
+import { FLOOR, CEIL, stairAdvice, spiralAdvice, advise } from './draw-advice.js';   // 0.10 BK.73: unusual sizes are advised, not refused
+import { ringArea as area } from './geom2d.js';   // shared helpers (0.11 PERF.74; tools/perf/util-copies.mjs)
 
 const IN = 25.4;
 export const STAIR_PSET = 'CadCraft_Stair', WELL_PSET = 'CadCraft_StairWell';
@@ -153,7 +155,6 @@ export function stairLayout(spec0) {
   const run = s.kind === 'straight' ? T * d : null;
   return { n, riser: r, tread: d, treads: T, run, pieces, outline, sides, walk, checks, spec: s };
 }
-function area(p) { let s = 0; for (let i = 0; i < p.length; i++) { const a = p[i], b = p[(i + 1) % p.length]; s += a[0] * b[1] - a[1] * b[0]; } return s / 2; }
 /** A spiral stair's treads (wedges round the post), its post, the outside handrail, the walk line, the outline (0.6 round 2). */
 function spiralLayout(s, { n, r, T, d, w, a0, ins, pieces, sides, walk, flight }) {
   const rp = (s.post > 0 ? s.post : SPIRAL_DEFAULTS.post) / 2, Ro = rp + w, walkR = rp + SPIRAL_LIMITS.walk;
@@ -342,10 +343,14 @@ function rowsOf(w, s) {
 }
 function check(s) {
   if (!STAIR_KINDS.includes(s.kind)) fail('res.err.stairkind');
-  if (!(s.width >= 500 && s.width <= 5000)) fail('res.err.stairwidth');
-  if (!(s.riserMax >= 100 && s.riserMax <= 300) || !(s.tread >= 150 && s.tread <= 600)) fail('res.err.stairsize');
+  // 0.10 BK.73: only what cannot be built is refused (no width, a riser or tread under 10 mm); a stair outside the usual sizes
+  // (500 mm to 5 m wide, risers 100 to 300, treads 150 to 600) is made as asked, with a warning in Problems (draw-advice.js)
+  if (!(s.width >= FLOOR && s.width <= CEIL)) fail('res.err.stairwidth');
+  if (!(s.riserMax >= FLOOR && s.riserMax <= CEIL) || !(s.tread >= FLOOR && s.tread <= CEIL)) fail('res.err.stairsize');
+  advise('stair', stairAdvice(s), s.guid ? { id: s.guid, label: 'Stair' } : null);   // i18n-ignore: an IFC name
   if (!(s.split > 0 && s.split < 1)) fail('res.err.stairsize');
-  if (s.kind === 'spiral' && !(s.post >= 40 && s.post <= 400 && s.tread >= 100)) fail('comforts.err.spiral');
+  if (s.kind === 'spiral' && !(s.post >= FLOOR && s.post <= CEIL)) fail('comforts.err.spiral');   // 0.10 BK.73: a post 40 to 400 mm and treads 100 mm are advice; the wedges are valid for any post
+  if (s.kind === 'spiral') advise('spiral', spiralAdvice(s), s.guid ? { id: s.guid, label: 'Stair' } : null);   // i18n-ignore: an IFC name
 }
 export function placeStair(spec) {
   // a spiral stair takes its own labelled defaults for what the spec leaves out (taller risers, shallower treads, 30" wide)
@@ -387,6 +392,15 @@ export function changeStair(guid, ch) {
     writeStair(w, { ...nx, key: '' });
     return { id: st.id, ids: [st.id] };
   });
+}
+/** Move a stair by (dx, dy) in its level's plan, inside a writer that is already running (model-modify.js): start point shifts, geometry is made again. */
+export function moveStairIn(w, guid, dx, dy) {
+  const st = readStairs(w).find((x) => x.guid === guid);
+  if (!st) fail('model.err.gone');
+  const nx = { ...st, start: [st.start[0] + dx, st.start[1] + dy] };
+  w.upsertPset(st.id, STAIR_PSET, rowsOf(w, nx));
+  writeStair(w, { ...nx, key: '' });
+  return st.id;
 }
 export function removeStairs(guids) {
   return op((w) => {

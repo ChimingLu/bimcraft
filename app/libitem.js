@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /**
  * libitem.js — the "CadCraft library item", format 1 (docs/LIBRARY-SPEC.md §1), and the file adapters
- * that need nothing but bytes or an already-parsed file (§2). No DOM, no imports, no Node-only APIs:
+ * that need nothing but bytes or an already-parsed file (§2). No DOM, no Node-only APIs, one import (./packver.js, the version rule):
  * BimCraft, CadCraft (a byte-identical copy at cadcraft/dev/libitem.js), the server-side converter
  * (tools/library/convert.mjs) and the tests all run this same file.
  *
@@ -33,6 +33,9 @@
  *   ellipse {cx,cy,mx,my,ratio,t0,t1} (major axis vector mx,my; parameters in degrees) · text {x,y,h,rot,value}
  *   (x,y = left end of the baseline) · point {x,y} · hatch {loops:[[x,y,x,y,…]…], solid:true}
  */
+
+import { validatePackVersion } from './packver.js';   // BK.153/154: the one version + changelog rule (lib/packver; PHP twin PackVersioning)
+import { escXml as esc } from './util.js';   // shared helpers (0.11 PERF.74)
 
 export const FORMAT = 'cadcraft-library-item';
 export const FORMAT_VERSION = 1;
@@ -68,6 +71,133 @@ export const MESSAGES = {
   'libitem.cat.electrical.equipment': 'Electrical equipment',
   'libitem.cat.mechanical.equipment': 'Mechanical equipment',
   'libitem.cat.appliances.residential': 'Residential appliances',
+  'libitem.cat.medical.patientcare': 'Patient care',
+  'libitem.cat.medical.surgical': 'Surgical',
+  'libitem.cat.medical.imaging': 'Imaging and diagnostics',
+  'libitem.cat.medical.laboratory': 'Laboratory',
+  'libitem.cat.medical.support': 'Sterile processing and pharmacy',
+  'libitem.cat.construction.equipment': 'Construction equipment',
+  'libitem.cat.construction.temporary': 'Temporary works and site facilities',
+  'libitem.cat.construction.formwork': 'Formwork and scaffolding',
+  'libitem.cat.construction.tools': 'Tools and plant',
+  'libitem.cat.earthmoving.excavators': 'Excavators',
+  'libitem.cat.earthmoving.loaders': 'Dozers, loaders and graders',
+  'libitem.cat.earthmoving.haulage': 'Haulage and trucks',
+  'libitem.cat.earthmoving.compaction': 'Compaction and paving',
+  'libitem.cat.earthmoving.attachments': 'Attachments',
+  'libitem.cat.mining.surface': 'Surface mining',
+  'libitem.cat.mining.underground': 'Underground mining',
+  'libitem.cat.mining.processing': 'Mineral processing',
+  'libitem.cat.mining.support': 'Mine support and facilities',
+  'libitem.cat.aviation.aircraft': 'Aircraft',
+  'libitem.cat.aviation.groundsupport': 'Ground support equipment',
+  'libitem.cat.aviation.airfield': 'Airfield',
+  'libitem.cat.aviation.hangar': 'Hangar and maintenance',
+  'libitem.cat.aviation.rescue': 'Rescue and fire fighting',
+  'libitem.cat.printing.printers': 'Printers and build plates',
+  'libitem.cat.printing.parts': 'Printed parts and brackets',
+  'libitem.cat.printing.fixtures': 'Jigs, fixtures and holders',
+  'libitem.cat.printing.calibration': 'Calibration and test prints',
+  'libitem.cat.aerospace.launch': 'Launch vehicles and pads',
+  'libitem.cat.aerospace.spacecraft': 'Spacecraft and satellites',
+  'libitem.cat.aerospace.structures': 'Airframe and structural parts',
+  'libitem.cat.aerospace.ground': 'Ground and test equipment',
+  'libitem.cat.agriculture.machinery': 'Tractors and machinery',
+  'libitem.cat.agriculture.buildings': 'Barns, silos and sheds',
+  'libitem.cat.agriculture.livestock': 'Livestock equipment',
+  'libitem.cat.agriculture.irrigation': 'Irrigation and crop equipment',
+  'libitem.cat.architecture.envelope': 'Facade and envelope elements',
+  'libitem.cat.architecture.circulation': 'Stairs, ramps and circulation',
+  'libitem.cat.architecture.details': 'Architectural details',
+  'libitem.cat.architecture.massing': 'Massing and models',
+  'libitem.cat.automotive.vehicles': 'Vehicles by class',
+  'libitem.cat.automotive.components': 'Engines and components',
+  'libitem.cat.automotive.workshop': 'Workshop and garage',
+  'libitem.cat.automotive.charging': 'Fuel and charging',
+  'libitem.cat.computer.desktop': 'Computers and displays',
+  'libitem.cat.computer.peripherals': 'Peripherals',
+  'libitem.cat.computer.servers': 'Servers and racks',
+  'libitem.cat.computer.network': 'Network equipment',
+  'libitem.cat.educational.classroom': 'Classroom equipment',
+  'libitem.cat.educational.laboratory': 'Teaching laboratory',
+  'libitem.cat.educational.models': 'Teaching models',
+  'libitem.cat.educational.playground': 'Learning and play',
+  'libitem.cat.energy.generation': 'Generation',
+  'libitem.cat.energy.renewable': 'Solar, wind and storage',
+  'libitem.cat.energy.distribution': 'Transmission and distribution',
+  'libitem.cat.energy.oilgas': 'Oil and gas',
+  'libitem.cat.fixtures.lighting': 'Light fixtures',
+  'libitem.cat.fixtures.bath': 'Bath and plumbing fixtures',
+  'libitem.cat.fixtures.hardware': 'Door and cabinet hardware',
+  'libitem.cat.fixtures.fittings': 'Wall and ceiling fittings',
+  'libitem.cat.hobby.craft': 'Craft and workshop',
+  'libitem.cat.hobby.models': 'Model making',
+  'libitem.cat.hobby.collecting': 'Collecting and display',
+  'libitem.cat.hobby.outdoor': 'Outdoor hobbies',
+  'libitem.cat.household.kitchenware': 'Kitchenware',
+  'libitem.cat.household.cleaning': 'Cleaning and laundry',
+  'libitem.cat.household.storage': 'Storage and organizers',
+  'libitem.cat.household.decor': 'Home accessories',
+  'libitem.cat.industrial.products': 'Consumer products',
+  'libitem.cat.industrial.handheld': 'Handheld devices',
+  'libitem.cat.industrial.packaging': 'Packaging and containers',
+  'libitem.cat.industrial.enclosures': 'Enclosures and housings',
+  'libitem.cat.interior.lighting': 'Lamps and lighting',
+  'libitem.cat.interior.soft': 'Soft furnishings',
+  'libitem.cat.interior.accessories': 'Accessories and decor',
+  'libitem.cat.interior.finishes': 'Wall and floor features',
+  'libitem.cat.jewellery.rings': 'Rings',
+  'libitem.cat.jewellery.necklaces': 'Pendants and chains',
+  'libitem.cat.jewellery.earrings': 'Earrings and bracelets',
+  'libitem.cat.jewellery.settings': 'Settings, stones and cases',
+  'libitem.cat.fun.characters': 'Characters and figures',
+  'libitem.cat.fun.novelty': 'Novelty objects',
+  'libitem.cat.fun.puzzles': 'Puzzles and mazes',
+  'libitem.cat.fun.fantasy': 'Fantasy and sci-fi props',
+  'libitem.cat.machine.fasteners': 'Fasteners and fittings',
+  'libitem.cat.machine.transmission': 'Gears, shafts and bearings',
+  'libitem.cat.machine.frames': 'Frames and housings',
+  'libitem.cat.machine.mechanisms': 'Mechanisms and actuators',
+  'libitem.cat.marine.boats': 'Boats and hulls',
+  'libitem.cat.marine.deck': 'Deck hardware and fittings',
+  'libitem.cat.marine.harbour': 'Harbour and dock equipment',
+  'libitem.cat.marine.offshore': 'Offshore and subsea',
+  'libitem.cat.military.vehicles': 'Generic vehicles',
+  'libitem.cat.military.shelters': 'Shelters and field facilities',
+  'libitem.cat.military.field': 'Field equipment and gear',
+  'libitem.cat.military.support': 'Logistics and support',
+  'libitem.cat.nature.rocks': 'Rocks and terrain',
+  'libitem.cat.nature.trees': 'Trees and shrubs',
+  'libitem.cat.nature.water': 'Water features',
+  'libitem.cat.nature.wildlife': 'Animals and wildlife',
+  'libitem.cat.piping.fittings': 'Pipe fittings',
+  'libitem.cat.piping.valves': 'Valves',
+  'libitem.cat.piping.supports': 'Pipe supports and hangers',
+  'libitem.cat.piping.spools': 'Spools and skids',
+  'libitem.cat.robotics.arms': 'Robot arms and grippers',
+  'libitem.cat.robotics.mobile': 'Mobile robots',
+  'libitem.cat.robotics.parts': 'Robot parts and sensors',
+  'libitem.cat.robotics.cells': 'Work cells and guarding',
+  'libitem.cat.speedrun.setups': 'Run setups and desks',
+  'libitem.cat.speedrun.gear': 'Controllers and capture gear',
+  'libitem.cat.speedrun.tracks': 'Timing and race tracks',
+  'libitem.cat.speedrun.trophies': 'Trophies and boards',
+  'libitem.cat.sport.courts': 'Courts and fields',
+  'libitem.cat.sport.equipment': 'Sports equipment',
+  'libitem.cat.sport.fitness': 'Fitness equipment',
+  'libitem.cat.sport.venues': 'Stadium and venue items',
+  'libitem.cat.tech.gadgets': 'Consumer gadgets',
+  'libitem.cat.tech.audio': 'Audio and video',
+  'libitem.cat.tech.iot': 'Sensors and smart devices',
+  'libitem.cat.tech.wearables': 'Wearables and mobile',
+  'libitem.cat.tools.hand': 'Hand tools',
+  'libitem.cat.tools.power': 'Power tools',
+  'libitem.cat.tools.machine': 'Workshop machines',
+  'libitem.cat.tools.storage': 'Tool storage',
+  'libitem.cat.toys.blocks': 'Blocks and building toys',
+  'libitem.cat.toys.vehicles': 'Toy vehicles',
+  'libitem.cat.toys.dolls': 'Figures and playsets',
+  'libitem.cat.toys.games': 'Games and ride-ons',
   'libitem.cat.site.landscape': 'Landscape',
   'libitem.cat.site.vehicles': 'Vehicles',
   'libitem.cat.people.entourage': 'People',
@@ -79,7 +209,16 @@ export const MESSAGES = {
   'libitem.cat.regulations.building': 'Building regulations',
   'libitem.cat.components.process': 'Process components',
   'libitem.cat.plants.species': 'Plants',
+  'libitem.cat.openings.doors': 'Doors',
+  'libitem.cat.openings.windows': 'Windows',
   'libitem.cat.templates.specification': 'Document templates',
+  'libitem.cat.types.walls': 'Wall types',
+  'libitem.cat.types.floors': 'Floor types',
+  'libitem.cat.types.roofs': 'Roof types',
+  'libitem.cat.types.ceilings': 'Ceiling types',
+  'libitem.cat.types.barriers': 'Barriers',
+  'libitem.cat.kits.templates': 'Project templates',
+  'libitem.cat.kits.quick': 'Quick Kits',
   'libitem.v.not_object': 'not a JSON object',
   'libitem.v.not_json': 'cannot be written as JSON',
   'libitem.v.too_large': 'larger than 8 MB',
@@ -101,6 +240,60 @@ export const MESSAGES = {
   'libitem.v.one_of': 'must be one of {list}',
   'libitem.v.taxonomy': 'is not in the taxonomy',
   'libitem.v.ifc_class': 'must be an IFC class name',
+  'libitem.v.ifc_required': 'is required: every item placed in a drawing or model names its IFC class (ifc.class, for example IfcFurniture; IfcAnnotation for a drawing-only symbol or detail), so other software reads it as what it is',
+  'libitem.v.ifc_door': 'must be IfcDoor for a door',
+  'libitem.v.license_required': 'is required: every item states the licence it is shared under (CC0, CC BY, CC BY-SA, the maker\'s own terms or team-only), so people know what they may do with it',
+  'libitem.v.lod': 'must be one of {list} (a whole number)',
+  'libitem.v.lod_required': 'is required: every item states its level of development (LOD 100, 200, 300, 350, 400 or 500; the number means the same in every library)',
+  'libitem.v.class_list': 'must be a list of at most 12 codes: [{{"system": "uniclass", "code": "Pr_40_50_30"}}]',
+  'libitem.v.class_twice': 'is listed twice: one code per system',
+  'libitem.v.class_code': 'must be a classification code such as Pr_40_50_30 (letters, digits, dots, dashes, underscores; at most 40 characters), not a description',
+  'libitem.v.class_required': 'is required: every item carries a classification code (for example Uniclass Pr_40_50_30), not just a name, so schedules and other software can group it',
+  'libitem.v.type_kind': 'only an item of kind type has one',
+  'libitem.v.type_required': 'is required for a type',
+  'libitem.v.type_ifc_required': 'is required: a type names its IFC type class ({list})',
+  'libitem.v.type_ifc_class': 'must be one of {list} for a type',
+  'libitem.v.type_body': 'must be null for a type',
+  'libitem.v.type_plan': 'must have no entities for a type',
+  'libitem.v.type_extra': 'a type has no ports or variants',
+  'libitem.v.type_lod_twice': 'differs from the item\'s own lod: state it once',
+  'libitem.v.type_thickness_req': 'is required (mm)',
+  'libitem.v.type_gt0': 'must be more than 0',
+  'libitem.v.type_layers_req': 'is required (how many layers)',
+  'libitem.v.type_pack_req': 'is required: a cadcraft-type-pack holding exactly this type and the materials its layers use',
+  'libitem.v.type_pack_big': 'is larger than 1 MB',
+  'libitem.v.type_pack_one': 'must hold exactly one type',
+  'libitem.v.type_pack_list': 'must be a list',
+  'libitem.v.type_pack_object': 'must be an object',
+  'libitem.v.type_pack_same': 'must be the same as type.element',
+  'libitem.v.type_layers_n': 'must be {n}, the number of layers in the pack',
+  'libitem.v.type_thickness_sum': 'must be {n} mm, the sum of the pack\'s layers',
+  'libitem.v.barrier_ifc': 'must be IfcRailingType for a barrier type',
+  'libitem.v.barrier_cat': 'must be types/barriers for a barrier type',
+  'libitem.v.barrier_ifc_only': 'is for barrier types only (type.element barrier)',
+  'libitem.v.barrier_cat_only': 'holds barrier types only (type.element barrier)',
+  'libitem.v.barrier_req': 'is required for a barrier type (its subtype, height and settings)',
+  'libitem.v.barrier_height_req': 'is required (mm)',
+  'libitem.v.barrier_predefined': 'must be {value} for a {sub} barrier type (IfcRailingTypeEnum, IFC4X3)',
+  'libitem.v.kit_kind': 'only an item of kind kit has one',
+  'libitem.v.kit_required': 'is required for a project template or Quick Kit',
+  'libitem.v.kit_body': 'must be null for a kit',
+  'libitem.v.kit_plan': 'must have no entities for a kit',
+  'libitem.v.kit_extra': 'a kit has no ports or variants',
+  'libitem.v.kit_app': 'must be an app name in lower case, like bimcraft',
+  'libitem.v.kit_apps': 'must be a list of at most 8 app names',
+  'libitem.v.kit_app_name': 'must be an app name in lower case',
+  'libitem.v.kit_app_req': 'is required for a project template: the app that opens it',
+  'libitem.v.kit_file_req': 'is required for a project template: the template as an IFC file',
+  'libitem.v.kit_file_format': 'must be ifc-step: a project template is shared as an IFC file',
+  'libitem.v.kit_file_data': 'must be the text of an IFC (STEP) file, starting ISO-10303-21;',
+  'libitem.v.kit_file_big': 'is larger than 4 MB',
+  'libitem.v.kit_members_tpl': 'a project template has no members: they belong to a Quick Kit',
+  'libitem.v.kit_file_qk': 'a Quick Kit has no file: it names Library items in members',
+  'libitem.v.kit_members_req': 'is required for a Quick Kit: the Library items it brings',
+  'libitem.v.kit_members_list': 'must be a list of 1 to 200 Library items',
+  'libitem.v.kit_member_uuid': 'must be the UUID of a Library item',
+  'libitem.v.ifc_window': 'must be IfcWindow for a window',
   'libitem.v.enum': 'must be an enumeration value',
   'libitem.v.list': 'must be a list',
   'libitem.v.too_many_entities': 'more than {n} entities',
@@ -218,7 +411,52 @@ export const MESSAGES = {
   'libitem.rfa.no_family': 'This file has no family data (PartAtom); it may be a project, not a family.',
   'libitem.rfa.box': 'Geometry not read from this family; a box stands in.',
   'libitem.rfa.outline': 'Geometry not read from this family; no height parameter, so a 2D outline only.',
+  'libitem.rfa.types': 'This family has {n} types: each is a variant of the item, with its own values and box.',
+  'libitem.rfa.types_catalog': '{n} types read from the type catalog beside the family: each is a variant of the item.',
+  'libitem.rfa.one_type': 'One type in this family ({name}): its values fill the item.',
+  'libitem.rfa.types_cut': 'Only the first {n} types are kept.',
+  'libitem.rfa.columns_cut': 'Only the first {n} parameters that differ between types are kept as columns.',
+  'libitem.rfa.shape': 'Shape taken from {file}: the family file gave the data, that file the geometry.',
   'libitem.rfa.no_geometry': 'Geometry not read from this family, and it has no Width and Depth parameters: the item has no geometry (data only).',
+  'libitem.w.must_be_text': 'must be text',
+  'libitem.w.longer_than_500_characters': 'longer than 500 characters',
+  'libitem.w.is_empty': 'is empty',
+  'libitem.w.is_not_part_of_the': 'is not part of the format',
+  'libitem.w.must_be_cadcraft_component': 'must be cadcraft-component',
+  'libitem.w.must_be_1': 'must be 1',
+  'libitem.w.must_be_a_lower_case': 'must be a lower-case id (a-z, 0-9, dots and dashes)',
+  'libitem.w.must_be_one_of': 'must be one of {list}',
+  'libitem.w.must_be_a_list': 'must be a list',
+  'libitem.w.at_most_40_sources': 'at most 40 sources',
+  'libitem.w.must_be_an_object': 'must be an object',
+  'libitem.w.must_be_1_32_letters': 'must be 1–32 letters, digits, dots, dashes or underscores',
+  'libitem.w.is_used_twice': 'is used twice',
+  'libitem.w.must_be_an_https_link': 'must be an https link',
+  'libitem.w.at_most_120_properties': 'at most 120 properties',
+  'libitem.w.must_be_a_number_or': 'must be a number or text',
+  'libitem.w.must_name_a_source_key': 'must name a source key of this record',
+  'libitem.w.at_most_200_failure_rates': 'at most 200 failure rates',
+  'libitem.w.must_be_a_number_0': 'must be a number, 0 or more',
+  'libitem.w.must_be_user_or_community': 'must be user or community: failure rates are never supplied by the system',
+  'libitem.w.needs_a_state_unchecked_draft': 'needs a state: unchecked, draft or reviewed',
+  'libitem.w.is_required_when_reviewed': 'is required when reviewed',
+  'libitem.w.must_be_cadcraft_doc_template': 'must be cadcraft-doc-template',
+  'libitem.w.must_be_a_lower_case2': 'must be a lower-case key (a-z, 0-9, dashes)',
+  'libitem.w.must_be_text_of_1': 'must be text of 1 to 120 characters',
+  'libitem.w.is_longer_than_bytes': 'is longer than {n} bytes',
+  'libitem.w.holds_markup_that_a_document': 'holds markup that a document cannot carry',
+  'libitem.w.at_most_40_tag_definitions': 'at most 40 tag definitions',
+  'libitem.w.must_be_text_of_12': 'must be text of 1 to 80 characters',
+  'libitem.w.must_be_a_list_of': 'must be a list of at most 60',
+  'libitem.w.has_a_value_that_is': 'has a value that is not short text or a number',
+  'libitem.w.must_be_cadcraft_plant': 'must be cadcraft-plant',
+  'libitem.w.at_most_40_languages': 'at most 40 languages',
+  'libitem.w.is_not_a_language_tag': 'is not a language tag (like es or es-MX)',
+  'libitem.w.has_a_value_that_is2': 'has a value that is not one of {list}',
+  'libitem.w.must_be_a_number_above': 'must be a number above 0 and at most {max}',
+  'libitem.w.needs_whole_usda_zones_1': 'needs whole USDA zones 1 to 13, min not above max',
+  'libitem.w.must_be_a_number_from': 'must be a number from 0 (seed or turf) to 50',
+  'libitem.w.must_be_empty_or_one': 'must be empty or one of {list}',
 };
 /* i18n-ignore-end */
 
@@ -241,8 +479,10 @@ for (const k of [
   'foodservice/warewashing', 'foodservice/ventilation', 'foodservice/prep', 'foodservice/holding', 'foodservice/beverage',
   'foodservice/ice', 'foodservice/serving', 'foodservice/other', 'furniture/seating', 'furniture/tables',
   'furniture/desks', 'furniture/storage', 'furniture/beds', 'furniture/other', 'casework/base', 'casework/wall',
-  'casework/tall', 'plumbing/fixtures', 'plumbing/equipment', 'electrical/fixtures', 'electrical/equipment',
+  'casework/tall', 'openings/doors', 'openings/windows', 'plumbing/fixtures', 'plumbing/equipment', 'electrical/fixtures', 'electrical/equipment',
   'mechanical/equipment', 'mechanical/parts', 'structural/steel', 'appliances/residential', 'site/landscape', 'site/vehicles', 'people/entourage',
+  'medical/patientcare', 'medical/surgical', 'medical/imaging', 'medical/laboratory', 'medical/support', 'construction/equipment', 'construction/temporary', 'construction/formwork', 'construction/tools', 'earthmoving/excavators', 'earthmoving/loaders', 'earthmoving/haulage', 'earthmoving/compaction', 'earthmoving/attachments', 'mining/surface', 'mining/underground', 'mining/processing', 'mining/support', 'aviation/aircraft', 'aviation/groundsupport', 'aviation/airfield', 'aviation/hangar', 'aviation/rescue',
+  'printing/printers', 'printing/parts', 'printing/fixtures', 'printing/calibration', 'aerospace/launch', 'aerospace/spacecraft', 'aerospace/structures', 'aerospace/ground', 'agriculture/machinery', 'agriculture/buildings', 'agriculture/livestock', 'agriculture/irrigation', 'architecture/envelope', 'architecture/circulation', 'architecture/details', 'architecture/massing', 'automotive/vehicles', 'automotive/components', 'automotive/workshop', 'automotive/charging', 'computer/desktop', 'computer/peripherals', 'computer/servers', 'computer/network', 'educational/classroom', 'educational/laboratory', 'educational/models', 'educational/playground', 'energy/generation', 'energy/renewable', 'energy/distribution', 'energy/oilgas', 'fixtures/lighting', 'fixtures/bath', 'fixtures/hardware', 'fixtures/fittings', 'hobby/craft', 'hobby/models', 'hobby/collecting', 'hobby/outdoor', 'household/kitchenware', 'household/cleaning', 'household/storage', 'household/decor', 'industrial/products', 'industrial/handheld', 'industrial/packaging', 'industrial/enclosures', 'interior/lighting', 'interior/soft', 'interior/accessories', 'interior/finishes', 'jewellery/rings', 'jewellery/necklaces', 'jewellery/earrings', 'jewellery/settings', 'fun/characters', 'fun/novelty', 'fun/puzzles', 'fun/fantasy', 'machine/fasteners', 'machine/transmission', 'machine/frames', 'machine/mechanisms', 'marine/boats', 'marine/deck', 'marine/harbour', 'marine/offshore', 'military/vehicles', 'military/shelters', 'military/field', 'military/support', 'nature/rocks', 'nature/trees', 'nature/water', 'nature/wildlife', 'piping/fittings', 'piping/valves', 'piping/supports', 'piping/spools', 'robotics/arms', 'robotics/mobile', 'robotics/parts', 'robotics/cells', 'speedrun/setups', 'speedrun/gear', 'speedrun/tracks', 'speedrun/trophies', 'sport/courts', 'sport/equipment', 'sport/fitness', 'sport/venues', 'tech/gadgets', 'tech/audio', 'tech/iot', 'tech/wearables', 'tools/hand', 'tools/power', 'tools/machine', 'tools/storage', 'toys/blocks', 'toys/vehicles', 'toys/dolls', 'toys/games',
   'symbols/annotation', 'symbols/electrical', 'symbols/plumbing', 'details/generic', 'other/other',
   // 0.7 MT.3 (session `materials`): surface materials (kind material: a node graph + map pictures, no geometry)
   'materials/brick', 'materials/wood', 'materials/stone', 'materials/tile', 'materials/concrete', 'materials/plaster', 'materials/metal',
@@ -255,10 +495,56 @@ for (const k of [
   'plants/species',
   // 0.8 SU.889: per-trade document templates (kind template: Markdown with fields, filled from the open IFC)
   'templates/specification',
+  // 2026-11-11 BK.21 / BK.98: Types (kind type) and Quick Kits / project templates (kind kit)
+  'types/walls', 'types/floors', 'types/roofs', 'types/ceilings', 'kits/templates', 'kits/quick',
+  // 0.11 su-finish-11 barriers (owner 2026-11-21): guards, handrails, balustrades, fences and road guardrails as one Type category
+  'types/barriers',
 ]) {
   Object.defineProperty(CATEGORIES, k, { enumerable: true, get: () => msg('libitem.cat.' + k.replace('/', '.')) });
 }
-export const KINDS = ['equipment', 'furniture', 'fixture', 'symbol', 'detail', 'material', 'regulation', 'component', 'plant', 'template'];
+export const KINDS = ['equipment', 'furniture', 'fixture', 'door', 'window', 'symbol', 'detail', 'material', 'regulation', 'component', 'plant', 'template', 'type', 'kit'];
+/**
+ * BK.21: the three kinds of Library item people see, a class over the item kinds: Symbols (drawing conventions, 2D), Types (what an element is made
+ * of: layers, LOD), Assets (physical objects, plan view plus 3D). A kind in no class (material, regulation, template, kit) is data. The PHP twin is
+ * LibraryCatalog::ITEM_CLASSES / KIND_CLASS. Both apps' pickers read this, so the names live in one place.
+ */
+export const ITEM_CLASSES = ['symbol', 'type', 'asset'];
+export const KIND_CLASS = { symbol: 'symbol', detail: 'symbol', type: 'type', door: 'asset', window: 'asset', furniture: 'asset', fixture: 'asset', equipment: 'asset', component: 'asset', plant: 'asset', family: 'asset' };
+export const classOfKind = (kind) => KIND_CLASS[kind] || '';
+export const kindsOfClass = (cls) => Object.keys(KIND_CLASS).filter((k) => KIND_CLASS[k] === cls);
+/** BK.18: the LOD scale (walls/lod.js LOD_SCALE), classification systems, and which kinds must state a LOD or carry a code (the content rules). */
+export const LOD_SCALE = [100, 200, 300, 350, 400, 500];
+export const CLASSIFICATION_SYSTEMS = ['uniclass', 'omniclass', 'uniformat'];
+export const LOD_KINDS = ['equipment', 'furniture', 'fixture', 'door', 'window', 'type'];
+export const CLASSIFIED_KINDS = ['equipment', 'furniture', 'fixture', 'door', 'window', 'symbol', 'detail', 'plant', 'type'];
+export const TYPE_ELEMENTS = ['wall', 'floor', 'roof', 'ceiling', 'barrier'];
+export const TYPE_IFC_CLASSES = ['IfcWallType', 'IfcSlabType', 'IfcRoofType', 'IfcCoveringType', 'IfcRailingType'];
+/**
+ * 0.11 su-finish-11 barriers: a Barriers type (element barrier + category types/barriers + IfcRailingType, only together) has no layers:
+ * item.type = { element: 'barrier', lod?, barrier: { subtype, height (mm), …the settings BARRIER_FIELDS lists for it } }; ifc.predefined is the
+ * sub-type's IfcRailingTypeEnum value (IFC4X3_ADD2). Twin of LibraryCatalog::BARRIER_* (bin/test-library-barriers.php compares them).
+ */
+export const BARRIER_CATEGORY = 'types/barriers';
+export const BARRIER_IFC_CLASS = 'IfcRailingType';
+export const BARRIER_SUBTYPES = { guard: 'GUARDRAIL', handrail: 'HANDRAIL', balustrade: 'BALUSTRADE', fence: 'FENCE', guardrail: 'GUARDRAIL' };
+const INFILL_ = ['balusters', 'panel', 'cable', 'mesh', 'rails'];
+export const BARRIER_FIELDS = {
+  fence: { style: ['panel', 'rails', 'pickets'], terrain: ['raked', 'stepped'], postSize: 'mm', postSpacing: 'mm', rails: 'int', railSize: 'mm', picketW: 'mm', picketGap: 'mm', panelThk: 'mm', gap: 'mm', maxGap: 'mm', embed: 'mm' },
+  guard: { infill: INFILL_, postSize: 'mm', postSpacing: 'mm', railSize: 'mm', infillSize: 'mm', infillGap: 'mm' },
+  balustrade: { infill: INFILL_, postSize: 'mm', postSpacing: 'mm', railSize: 'mm', infillSize: 'mm', infillGap: 'mm' },
+  handrail: { profile: ['round', 'rect'], railSize: 'mm', wallGap: 'mm', bracketSpacing: 'mm' },
+  guardrail: { beam: ['w-beam', 'thrie-beam', 'box-beam', 'cable'], postSize: 'mm', postSpacing: 'mm', beamDepth: 'mm' },
+};
+export const KIT_TYPES = ['project-template', 'quick-kit'];
+export const MAX_KIT_BYTES = 4194304;
+const CLASS_CODE_RE = /^[A-Za-z0-9][A-Za-z0-9 ._:\/-]{0,39}$/;
+const APP_RE = /^[a-z][a-z0-9-]{1,30}$/;
+/**
+ * BK.96: the kinds that are placed in a drawing or model. Each must name its IFC class (`ifc.class`), whatever library it came from; a door is an
+ * IfcDoor and a window an IfcWindow. A drawing-only symbol or detail that stands for no physical thing uses IfcAnnotation. The other kinds
+ * (material, regulation, component, template) are records, not elements, and need no class. LibraryCatalog::ELEMENT_KINDS is the PHP twin.
+ */
+export const ELEMENT_KINDS = ['equipment', 'furniture', 'fixture', 'door', 'window', 'symbol', 'detail', 'plant'];
 /** 0.8 IND.7: a component record's vocabulary. LibraryCatalog.php has the same lists. */
 export const COMPONENT = {
   classes: ['substance', 'equipment', 'instrument', 'other'],
@@ -278,7 +564,7 @@ export const PORT_DIRECTIONS = ['in', 'out', 'both'];
 export const PORT_SHAPES = ['round', 'rect', 'oval'];
 export const VARIANT_LIMITS = { rows: 200, columns: 24, ports: 32 };
 const VARIANT_ID_RE = /^[A-Za-z0-9_.-]{1,60}$/;
-export const LICENSES = ['CC0-1.0', 'CC-BY-4.0', 'CC-BY-3.0', 'CC-BY-SA-4.0', 'MAKER-TERMS', 'TEAM-ONLY'];
+export const LICENSES = ['CC0-1.0', 'CC-BY-4.0', 'CC-BY-3.0', 'CC-BY-SA-4.0', 'MAKER-TERMS', 'TEAM-ONLY', 'PRIVATE'];   // PRIVATE (PO.1): a private object in My objects; the server sets it, nobody chooses it
 export const LIMITS = { bytes: 8 * 1024 * 1024, triangles: 200000, entities: 50000, text: 500, coord: 1e7 };
 /** Length units → mm. */
 export const UNIT_MM = { mm: 1, cm: 10, dm: 100, m: 1000, km: 1e6, in: 25.4, ft: 304.8, yd: 914.4, mi: 1609344, mil: 0.0254, um: 0.001 };
@@ -295,8 +581,8 @@ const ENTITY_KEYS = {
   line: ['x1', 'y1', 'x2', 'y2'], circle: ['x', 'y', 'r'], arc: ['x', 'y', 'r', 'a0', 'a1'], poly: ['pts', 'closed'],
   ellipse: ['cx', 'cy', 'mx', 'my', 'ratio', 't0', 't1'], text: ['x', 'y', 'h', 'rot', 'value'], point: ['x', 'y'], hatch: ['loops', 'solid'],
 };
-const TOP_KEYS = ['format', 'format_version', 'uuid', 'version', 'name', 'kind', 'category', 'description', 'maker', 'model', 'ifc',
-  'plan', 'body', 'clearances', 'params', 'material', 'regulation', 'component', 'plant', 'template', 'source_attrs', 'license', 'provenance', 'i18n', 'ports', 'variants'];
+const TOP_KEYS = ['format', 'format_version', 'uuid', 'version', 'name', 'kind', 'category', 'description', 'maker', 'model', 'ifc', 'lod', 'classification',
+  'plan', 'body', 'clearances', 'params', 'material', 'regulation', 'component', 'plant', 'template', 'type', 'kit', 'source_attrs', 'license', 'provenance', 'i18n', 'ports', 'variants'];
 
 /**
  * 0.8 IND.7: the shape of a component record (format cadcraft-component, version 1). Mirrors LibraryItemFormat::component: every
@@ -305,64 +591,67 @@ const TOP_KEYS = ['format', 'format_version', 'uuid', 'version', 'name', 'kind',
 function checkComponent(c, err) {
   const bad = (p, what) => err(p, msg('libitem.v.component_bad', { what }));
   const text = (p, v, required = false) => {
-    if (typeof v !== 'string') return bad(p, 'must be text');
-    if ([...v].length > 500) return bad(p, 'longer than 500 characters');
-    if (required && v.trim() === '') bad(p, 'is empty');
+    if (typeof v !== 'string') return bad(p, msg('libitem.w.must_be_text'));
+    if ([...v].length > 500) return bad(p, msg('libitem.w.longer_than_500_characters'));
+    if (required && v.trim() === '') bad(p, msg('libitem.w.is_empty'));
   };
   const plain = (v) => v && typeof v === 'object' && !Array.isArray(v);
-  const allowed = (p, o, names) => { for (const k of Object.keys(o)) if (!names.includes(k)) bad(p + '.' + k, 'is not part of the format'); };
+  const allowed = (p, o, names) => { for (const k of Object.keys(o)) if (!names.includes(k)) bad(p + '.' + k, msg('libitem.w.is_not_part_of_the')); };
   allowed('component', c, ['format', 'version', 'id', 'class', 'formula', 'sources', 'properties', 'failure_data', 'review']);
-  if (c.format !== 'cadcraft-component') bad('component.format', 'must be cadcraft-component');
-  if (c.version !== 1) bad('component.version', 'must be 1');
-  if (typeof c.id !== 'string' || !/^[a-z0-9][a-z0-9.-]{1,63}$/.test(c.id)) bad('component.id', 'must be a lower-case id (a-z, 0-9, dots and dashes)');
-  if (!COMPONENT.classes.includes(c.class)) bad('component.class', 'must be one of ' + COMPONENT.classes.join(', '));
+  if (c.format !== 'cadcraft-component') bad('component.format', msg('libitem.w.must_be_cadcraft_component'));
+  if (c.version !== 1) bad('component.version', msg('libitem.w.must_be_1'));
+  if (typeof c.id !== 'string' || !/^[a-z0-9][a-z0-9.-]{1,63}$/.test(c.id)) bad('component.id', msg('libitem.w.must_be_a_lower_case'));
+  if (!COMPONENT.classes.includes(c.class)) bad('component.class', msg('libitem.w.must_be_one_of', { list: COMPONENT.classes.join(', ') }));
   if ('formula' in c) text('component.formula', c.formula);
   const keys = new Set();
-  if (!Array.isArray(c.sources)) bad('component.sources', 'must be a list');
-  else if (c.sources.length > 40) bad('component.sources', 'at most 40 sources');
+  if (!Array.isArray(c.sources)) bad('component.sources', msg('libitem.w.must_be_a_list'));
+  else if (c.sources.length > 40) bad('component.sources', msg('libitem.w.at_most_40_sources'));
   else c.sources.forEach((s, i) => {
+    // i18n-ignore: a path in the record, not a sentence (words-11)
     const p = `component.sources[${i}]`;
-    if (!plain(s)) return bad(p, 'must be an object');
+    if (!plain(s)) return bad(p, msg('libitem.w.must_be_an_object'));
     allowed(p, s, ['key', 'kind', 'title', 'url', 'date', 'note']);
-    if (typeof s.key !== 'string' || !/^[A-Za-z0-9._-]{1,32}$/.test(s.key)) bad(p + '.key', 'must be 1–32 letters, digits, dots, dashes or underscores');
-    else if (keys.has(s.key)) bad(p + '.key', 'is used twice');
+    if (typeof s.key !== 'string' || !/^[A-Za-z0-9._-]{1,32}$/.test(s.key)) bad(p + '.key', msg('libitem.w.must_be_1_32_letters'));
+    else if (keys.has(s.key)) bad(p + '.key', msg('libitem.w.is_used_twice'));
     else keys.add(s.key);
-    if (!COMPONENT.sourceKinds.includes(s.kind)) bad(p + '.kind', 'must be one of ' + COMPONENT.sourceKinds.join(', '));
+    if (!COMPONENT.sourceKinds.includes(s.kind)) bad(p + '.kind', msg('libitem.w.must_be_one_of', { list: COMPONENT.sourceKinds.join(', ') }));
     text(p + '.title', s.title, true);
-    if ('url' in s && !(typeof s.url === 'string' && /^https:\/\//.test(s.url))) bad(p + '.url', 'must be an https link');
+    if ('url' in s && !(typeof s.url === 'string' && /^https:\/\//.test(s.url))) bad(p + '.url', msg('libitem.w.must_be_an_https_link'));
     for (const k of ['date', 'note']) if (k in s) text(`${p}.${k}`, s[k]);
   });
-  if (!Array.isArray(c.properties)) bad('component.properties', 'must be a list');
-  else if (c.properties.length > 120) bad('component.properties', 'at most 120 properties');
+  if (!Array.isArray(c.properties)) bad('component.properties', msg('libitem.w.must_be_a_list'));
+  else if (c.properties.length > 120) bad('component.properties', msg('libitem.w.at_most_120_properties'));
   else c.properties.forEach((pr, i) => {
+    // i18n-ignore: a path in the record, not a sentence (words-11)
     const p = `component.properties[${i}]`;
-    if (!plain(pr)) return bad(p, 'must be an object');
+    if (!plain(pr)) return bad(p, msg('libitem.w.must_be_an_object'));
     allowed(p, pr, ['key', 'value', 'unit', 'src', 'table']);
     text(p + '.key', pr.key, true);
-    if (!(typeof pr.value === 'string' || (typeof pr.value === 'number' && Number.isFinite(pr.value)))) bad(p + '.value', 'must be a number or text');
+    if (!(typeof pr.value === 'string' || (typeof pr.value === 'number' && Number.isFinite(pr.value)))) bad(p + '.value', msg('libitem.w.must_be_a_number_or'));
     if ('unit' in pr) text(p + '.unit', pr.unit);
-    if (!keys.has(pr.src)) bad(p + '.src', 'must name a source key of this record');
+    if (!keys.has(pr.src)) bad(p + '.src', msg('libitem.w.must_name_a_source_key'));
     if ('table' in pr) text(p + '.table', pr.table);
   });
   const fd = c.failure_data ?? [];
-  if (!Array.isArray(fd)) bad('component.failure_data', 'must be a list');
-  else if (fd.length > 200) bad('component.failure_data', 'at most 200 failure rates');
+  if (!Array.isArray(fd)) bad('component.failure_data', msg('libitem.w.must_be_a_list'));
+  else if (fd.length > 200) bad('component.failure_data', msg('libitem.w.at_most_200_failure_rates'));
   else fd.forEach((f, i) => {
+    // i18n-ignore: a path in the record, not a sentence (words-11)
     const p = `component.failure_data[${i}]`;
-    if (!plain(f)) return bad(p, 'must be an object');
+    if (!plain(f)) return bad(p, msg('libitem.w.must_be_an_object'));
     allowed(p, f, ['mode', 'rate', 'unit', 'basis', 'source', 'supplied_by']);
     text(p + '.mode', f.mode, true);
-    if (typeof f.rate !== 'number' || !Number.isFinite(f.rate) || f.rate < 0) bad(p + '.rate', 'must be a number, 0 or more');
-    if (!COMPONENT.rateUnits.includes(f.unit)) bad(p + '.unit', 'must be one of ' + COMPONENT.rateUnits.join(', '));
+    if (typeof f.rate !== 'number' || !Number.isFinite(f.rate) || f.rate < 0) bad(p + '.rate', msg('libitem.w.must_be_a_number_0'));
+    if (!COMPONENT.rateUnits.includes(f.unit)) bad(p + '.unit', msg('libitem.w.must_be_one_of', { list: COMPONENT.rateUnits.join(', ') }));
     if ('basis' in f) text(p + '.basis', f.basis);
-    if (!keys.has(f.source)) bad(p + '.source', 'must name a source key of this record');
-    if (!COMPONENT.suppliedBy.includes(f.supplied_by)) bad(p + '.supplied_by', 'must be user or community: failure rates are never supplied by the system');
+    if (!keys.has(f.source)) bad(p + '.source', msg('libitem.w.must_name_a_source_key'));
+    if (!COMPONENT.suppliedBy.includes(f.supplied_by)) bad(p + '.supplied_by', msg('libitem.w.must_be_user_or_community'));
   });
   const r = c.review;
-  if (!plain(r) || !COMPONENT.reviewStates.includes(r.state)) bad('component.review', 'needs a state: unchecked, draft or reviewed');
+  if (!plain(r) || !COMPONENT.reviewStates.includes(r.state)) bad('component.review', msg('libitem.w.needs_a_state_unchecked_draft'));
   else {
     allowed('component.review', r, ['state', 'note', 'checked_by']);
-    if (r.state === 'reviewed' && String(r.checked_by ?? '').trim() === '') bad('component.review.checked_by', 'is required when reviewed');
+    if (r.state === 'reviewed' && String(r.checked_by ?? '').trim() === '') bad('component.review.checked_by', msg('libitem.w.is_required_when_reviewed'));
     if ('note' in r) text('component.review.note', r.note);
   }
 }
@@ -372,28 +661,28 @@ export const TEMPLATE = { tagKinds: ['text', 'integer', 'number', 'length', 'ang
 function checkTemplate(c, err) {
   const bad = (p, what) => err(p, msg('libitem.v.template_bad', { what }));
   const plain = (v) => v && typeof v === 'object' && !Array.isArray(v);
-  for (const k of Object.keys(c)) if (!['format', 'version', 'key', 'trade', 'title', 'tags', 'text'].includes(k)) bad('template.' + k, 'is not part of the format');
-  if (c.format !== 'cadcraft-doc-template') bad('template.format', 'must be cadcraft-doc-template');
-  if (c.version !== 1) bad('template.version', 'must be 1');
-  if (typeof c.key !== 'string' || !/^[a-z0-9][a-z0-9-]{1,63}$/.test(c.key)) bad('template.key', 'must be a lower-case key (a-z, 0-9, dashes)');
-  for (const f of ['trade', 'title']) if (typeof c[f] !== 'string' || c[f].trim() === '' || [...c[f]].length > 120) bad('template.' + f, 'must be text of 1 to 120 characters');
-  if (typeof c.text !== 'string' || c.text.trim() === '') bad('template.text', 'is empty');
-  else if (new TextEncoder().encode(c.text).length > TEMPLATE.maxText) bad('template.text', 'is longer than ' + TEMPLATE.maxText + ' bytes');
-  else if (/<\s*(script|iframe|object|embed)/i.test(c.text)) bad('template.text', 'holds markup that a document cannot carry');
-  if (!Array.isArray(c.tags)) { bad('template.tags', 'must be a list'); return; }
-  if (c.tags.length > 40) bad('template.tags', 'at most 40 tag definitions');
+  for (const k of Object.keys(c)) if (!['format', 'version', 'key', 'trade', 'title', 'tags', 'text'].includes(k)) bad('template.' + k, msg('libitem.w.is_not_part_of_the'));
+  if (c.format !== 'cadcraft-doc-template') bad('template.format', msg('libitem.w.must_be_cadcraft_doc_template'));
+  if (c.version !== 1) bad('template.version', msg('libitem.w.must_be_1'));
+  if (typeof c.key !== 'string' || !/^[a-z0-9][a-z0-9-]{1,63}$/.test(c.key)) bad('template.key', msg('libitem.w.must_be_a_lower_case2'));
+  for (const f of ['trade', 'title']) if (typeof c[f] !== 'string' || c[f].trim() === '' || [...c[f]].length > 120) bad('template.' + f, msg('libitem.w.must_be_text_of_1'));
+  if (typeof c.text !== 'string' || c.text.trim() === '') bad('template.text', msg('libitem.w.is_empty'));
+  else if (new TextEncoder().encode(c.text).length > TEMPLATE.maxText) bad('template.text', msg('libitem.w.is_longer_than_bytes', { n: TEMPLATE.maxText }));
+  else if (/<\s*(script|iframe|object|embed)/i.test(c.text)) bad('template.text', msg('libitem.w.holds_markup_that_a_document'));
+  if (!Array.isArray(c.tags)) { bad('template.tags', msg('libitem.w.must_be_a_list')); return; }
+  if (c.tags.length > 40) bad('template.tags', msg('libitem.w.at_most_40_tag_definitions'));
   c.tags.forEach((d, i) => {
     const p = 'template.tags.' + i;
-    if (!plain(d)) { bad(p, 'must be an object'); return; }
-    for (const k of Object.keys(d)) if (!['name', 'kind', 'values', 'classes', 'note'].includes(k)) bad(p + '.' + k, 'is not part of the format');
-    if (typeof d.name !== 'string' || d.name.trim() === '' || [...d.name].length > 80) bad(p + '.name', 'must be text of 1 to 80 characters');
-    if (!TEMPLATE.tagKinds.includes(d.kind)) bad(p + '.kind', 'must be one of ' + TEMPLATE.tagKinds.join(', '));
+    if (!plain(d)) { bad(p, msg('libitem.w.must_be_an_object')); return; }
+    for (const k of Object.keys(d)) if (!['name', 'kind', 'values', 'classes', 'note'].includes(k)) bad(p + '.' + k, msg('libitem.w.is_not_part_of_the'));
+    if (typeof d.name !== 'string' || d.name.trim() === '' || [...d.name].length > 80) bad(p + '.name', msg('libitem.w.must_be_text_of_12'));
+    if (!TEMPLATE.tagKinds.includes(d.kind)) bad(p + '.kind', msg('libitem.w.must_be_one_of', { list: TEMPLATE.tagKinds.join(', ') }));
     for (const f of ['values', 'classes']) {
       if (!(f in d)) continue;
-      if (!Array.isArray(d[f]) || d[f].length > 60) { bad(p + '.' + f, 'must be a list of at most 60'); continue; }
-      if (d[f].some((x) => !(typeof x === 'string' || typeof x === 'number') || String(x).length > 80)) bad(p + '.' + f, 'has a value that is not short text or a number');
+      if (!Array.isArray(d[f]) || d[f].length > 60) { bad(p + '.' + f, msg('libitem.w.must_be_a_list_of')); continue; }
+      if (d[f].some((x) => !(typeof x === 'string' || typeof x === 'number') || String(x).length > 80)) bad(p + '.' + f, msg('libitem.w.has_a_value_that_is'));
     }
-    if ('note' in d && typeof d.note !== 'string') bad(p + '.note', 'must be text');
+    if ('note' in d && typeof d.note !== 'string') bad(p + '.note', msg('libitem.w.must_be_text'));
   });
 }
 /** 0.8 LD.1: the shape of a plant record (format cadcraft-plant, version 1). Mirrors LibraryItemFormat::plant. Lengths in metres. */
@@ -409,51 +698,137 @@ function checkPlant(c, err) {
   const bad = (p, what) => err(p, msg('libitem.v.plant_bad', { what }));
   const plain = (v) => v && typeof v === 'object' && !Array.isArray(v);
   const text = (p, v, required = false) => {
-    if (typeof v !== 'string') return bad(p, 'must be text');
-    if ([...v].length > 500) return bad(p, 'longer than 500 characters');
-    if (required && v.trim() === '') bad(p, 'is empty');
+    if (typeof v !== 'string') return bad(p, msg('libitem.w.must_be_text'));
+    if ([...v].length > 500) return bad(p, msg('libitem.w.longer_than_500_characters'));
+    if (required && v.trim() === '') bad(p, msg('libitem.w.is_empty'));
   };
   const names = ['format', 'version', 'key', 'botanical', 'names', 'type', 'form', 'foliage', 'size', 'growth', 'light', 'water', 'soil', 'zone', 'spacing', 'container', 'region', 'notes', 'symbol', 'model', 'source'];
-  for (const k of Object.keys(c)) if (!names.includes(k)) bad('plant.' + k, 'is not part of the format');
-  if (c.format !== 'cadcraft-plant') bad('plant.format', 'must be cadcraft-plant');
-  if (c.version !== 1) bad('plant.version', 'must be 1');
-  if (typeof c.key !== 'string' || !/^[a-z0-9][a-z0-9-]{1,63}$/.test(c.key)) bad('plant.key', 'must be a lower-case key (a-z, 0-9, dashes)');
+  for (const k of Object.keys(c)) if (!names.includes(k)) bad('plant.' + k, msg('libitem.w.is_not_part_of_the'));
+  if (c.format !== 'cadcraft-plant') bad('plant.format', msg('libitem.w.must_be_cadcraft_plant'));
+  if (c.version !== 1) bad('plant.version', msg('libitem.w.must_be_1'));
+  if (typeof c.key !== 'string' || !/^[a-z0-9][a-z0-9-]{1,63}$/.test(c.key)) bad('plant.key', msg('libitem.w.must_be_a_lower_case2'));
   text('plant.botanical', c.botanical, true);
-  if (!plain(c.names)) bad('plant.names', 'must be an object');
+  if (!plain(c.names)) bad('plant.names', msg('libitem.w.must_be_an_object'));
   else {
-    if (Object.keys(c.names).length > 40) bad('plant.names', 'at most 40 languages');
+    if (Object.keys(c.names).length > 40) bad('plant.names', msg('libitem.w.at_most_40_languages'));
     for (const [l, n] of Object.entries(c.names)) {
-      if (!/^[a-z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|[0-9]{3}))?$/.test(l)) bad('plant.names', 'is not a language tag (like es or es-MX)');
+      if (!/^[a-z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|[0-9]{3}))?$/.test(l)) bad('plant.names', msg('libitem.w.is_not_a_language_tag'));
       else text('plant.names.' + l, n);
     }
   }
-  const one = (f, allowed) => { if (!allowed.includes(c[f])) bad('plant.' + f, 'must be one of ' + allowed.join(', ')); };
+  const one = (f, allowed) => { if (!allowed.includes(c[f])) bad('plant.' + f, msg('libitem.w.must_be_one_of', { list: allowed.join(', ') })); };
   one('type', PLANT.types); one('form', PLANT.forms); one('foliage', PLANT.foliage); one('growth', PLANT.growth); one('water', PLANT.water);
   for (const [f, allowed] of [['light', PLANT.light], ['soil', PLANT.soils], ['region', PLANT.regions]]) {
-    if (!Array.isArray(c[f])) { bad('plant.' + f, 'must be a list'); continue; }
-    if (c[f].some((x) => !allowed.includes(x))) bad('plant.' + f, 'has a value that is not one of ' + allowed.join(', '));
+    if (!Array.isArray(c[f])) { bad('plant.' + f, msg('libitem.w.must_be_a_list')); continue; }
+    if (c[f].some((x) => !allowed.includes(x))) bad('plant.' + f, msg('libitem.w.has_a_value_that_is2', { list: allowed.join(', ') }));
   }
-  const len = (p, v, max) => { if (typeof v !== 'number' || !(v > 0) || v > max) bad(p, `must be a number above 0 and at most ${max}`); };
-  if (!plain(c.size)) bad('plant.size', 'must be an object');
+  const len = (p, v, max) => { if (typeof v !== 'number' || !(v > 0) || v > max) bad(p, msg('libitem.w.must_be_a_number_above', { max })); };
+  if (!plain(c.size)) bad('plant.size', msg('libitem.w.must_be_an_object'));
   else {
-    for (const k of Object.keys(c.size)) if (!['plant', 'mature'].includes(k)) bad('plant.size.' + k, 'is not part of the format');
-    if (!plain(c.size.mature)) bad('plant.size.mature', 'must be an object');
+    for (const k of Object.keys(c.size)) if (!['plant', 'mature'].includes(k)) bad('plant.size.' + k, msg('libitem.w.is_not_part_of_the'));
+    if (!plain(c.size.mature)) bad('plant.size.mature', msg('libitem.w.must_be_an_object'));
     else { len('plant.size.mature.h', c.size.mature.h, 150); len('plant.size.mature.s', c.size.mature.s, 60); }
     if (c.size.plant != null) {
-      if (!plain(c.size.plant)) bad('plant.size.plant', 'must be an object');
+      if (!plain(c.size.plant)) bad('plant.size.plant', msg('libitem.w.must_be_an_object'));
       else { len('plant.size.plant.h', c.size.plant.h, 150); len('plant.size.plant.s', c.size.plant.s, 60); }
     }
   }
   if (c.zone != null) {
-    if (!plain(c.zone)) bad('plant.zone', 'must be an object');
-    else if (!Number.isInteger(c.zone.min) || !Number.isInteger(c.zone.max) || c.zone.min < 1 || c.zone.max > 13 || c.zone.min > c.zone.max) bad('plant.zone', 'needs whole USDA zones 1 to 13, min not above max');
+    if (!plain(c.zone)) bad('plant.zone', msg('libitem.w.must_be_an_object'));
+    else if (!Number.isInteger(c.zone.min) || !Number.isInteger(c.zone.max) || c.zone.min < 1 || c.zone.max > 13 || c.zone.min > c.zone.max) bad('plant.zone', msg('libitem.w.needs_whole_usda_zones_1'));
   }
-  if (c.spacing != null && (typeof c.spacing !== 'number' || !(c.spacing >= 0) || c.spacing > 50)) bad('plant.spacing', 'must be a number from 0 (seed or turf) to 50');
+  if (c.spacing != null && (typeof c.spacing !== 'number' || !(c.spacing >= 0) || c.spacing > 50)) bad('plant.spacing', msg('libitem.w.must_be_a_number_from'));
   for (const f of ['container', 'notes', 'model', 'source']) if (f in c) text('plant.' + f, c[f]);
-  if ('symbol' in c && c.symbol !== '' && !PLANT.symbols.includes(c.symbol)) bad('plant.symbol', 'must be empty or one of ' + PLANT.symbols.join(', '));
+  if ('symbol' in c && c.symbol !== '' && !PLANT.symbols.includes(c.symbol)) bad('plant.symbol', msg('libitem.w.must_be_empty_or_one', { list: PLANT.symbols.join(', ') }));
 }
 
-export function validateItem(obj, { partial = false } = {}) {
+/** 0.11 su-finish-11 barriers: item.type.barrier = { subtype, height (mm > 0), + BARRIER_FIELDS[subtype] }. Twin of LibraryItemFormat::barrierBlock. */
+function checkBarrier(t, item, { err, num, keys, obj_ }) {
+  if (!('barrier' in t)) { err('type.barrier', msg('libitem.v.barrier_req')); return; }
+  if (!obj_('type.barrier', t.barrier)) return;
+  const b = t.barrier, sub = b.subtype;
+  if (typeof sub !== 'string' || !Object.prototype.hasOwnProperty.call(BARRIER_SUBTYPES, sub)) { err('type.barrier.subtype', msg('libitem.v.one_of', { list: Object.keys(BARRIER_SUBTYPES).join(', ') })); return; }
+  const fields = BARRIER_FIELDS[sub];
+  keys('type.barrier', b, ['subtype', 'height', ...Object.keys(fields)]);
+  if (!('height' in b)) err('type.barrier.height', msg('libitem.v.barrier_height_req')); else num('type.barrier.height', b.height, { min: 0, max: 10000, positive: true });
+  for (const [k, kind] of Object.entries(fields)) {
+    if (!(k in b)) continue;
+    const p = 'type.barrier.' + k;
+    if (Array.isArray(kind)) { if (!kind.includes(b[k])) err(p, msg('libitem.v.one_of', { list: kind.join(', ') })); } else if (kind === 'int') num(p, b[k], { min: 1, max: 8, int: true }); else num(p, b[k], { min: 0, max: 10000 });
+  }
+  const want = BARRIER_SUBTYPES[sub], pre = item.ifc && typeof item.ifc === 'object' && !Array.isArray(item.ifc) ? item.ifc.predefined : undefined;
+  if (pre !== want) err('ifc.predefined', msg('libitem.v.barrier_predefined', { value: want, sub }));
+}
+
+/** BK.21: item.type = { element, lod?, thickness (mm, the layers' sum), layers (how many), pack (a cadcraft-type-pack holding exactly this type) }. Twin of LibraryItemFormat::typeBlock. */
+function checkTypeBlock(t, item, { err, num, keys, obj_ }) {
+  const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
+  const isBarrier = t.element === 'barrier';   // 0.11 su-finish-11 barriers: no layers, its own block
+  keys('type', t, isBarrier ? ['element', 'lod', 'barrier'] : ['element', 'lod', 'thickness', 'layers', 'pack']);
+  if (!TYPE_ELEMENTS.includes(t.element)) err('type.element', msg('libitem.v.one_of', { list: TYPE_ELEMENTS.join(', ') }));
+  if ('lod' in t && !LOD_SCALE.includes(t.lod)) err('type.lod', msg('libitem.v.lod', { list: LOD_SCALE.join(', ') }));
+  if ('lod' in t && 'lod' in item && t.lod !== item.lod) err('type.lod', msg('libitem.v.type_lod_twice'));
+  if (isBarrier) { checkBarrier(t, item, { err, num, keys, obj_ }); return; }
+  if (!('thickness' in t)) err('type.thickness', msg('libitem.v.type_thickness_req')); else num('type.thickness', t.thickness, { min: 0, max: 20000 });
+  if (isNum(t.thickness) && !(t.thickness > 0)) err('type.thickness', msg('libitem.v.type_gt0'));
+  if (!('layers' in t)) err('type.layers', msg('libitem.v.type_layers_req')); else num('type.layers', t.layers, { min: 1, max: 60, int: true });
+  if (!('pack' in t)) { err('type.pack', msg('libitem.v.type_pack_req')); return; }
+  const pk = t.pack;
+  if (!pk || typeof pk !== 'object' || Array.isArray(pk)) { err('type.pack', msg('libitem.v.object')); return; }
+  if (JSON.stringify(pk).length > 1048576) { err('type.pack', msg('libitem.v.type_pack_big')); return; }
+  if (pk.format !== 'cadcraft-type-pack') err('type.pack.format', msg('libitem.v.must_be', { value: 'cadcraft-type-pack' }));
+  if (pk.version !== 1) err('type.pack.version', msg('libitem.v.must_be_1'));
+  if (!Array.isArray(pk.types) || pk.types.length !== 1) { err('type.pack.types', msg('libitem.v.type_pack_one')); return; }
+  if (!Array.isArray(pk.materials)) err('type.pack.materials', msg('libitem.v.type_pack_list'));
+  const ty = pk.types[0];
+  if (!ty || typeof ty !== 'object' || Array.isArray(ty)) { err('type.pack.types[0]', msg('libitem.v.type_pack_object')); return; }
+  if (ty.kind !== (t.element ?? '')) err('type.pack.types[0].kind', msg('libitem.v.type_pack_same'));
+  const layers = ty.recipe && typeof ty.recipe === 'object' ? ty.recipe.layers : null;
+  if (Array.isArray(layers) && isNum(t.layers) && layers.length !== t.layers) err('type.layers', msg('libitem.v.type_layers_n', { n: layers.length }));
+  if (Array.isArray(layers) && isNum(t.thickness)) {
+    let sum = 0;
+    for (const l of layers) if (l && typeof l === 'object' && isNum(l.t)) sum += l.t;
+    if (Math.abs(sum - t.thickness) > 0.01) err('type.thickness', msg('libitem.v.type_thickness_sum', { n: String(Number(sum.toFixed(4))) }));
+  }
+}
+
+/** BK.98: item.kit (see LibraryItemFormat::kit, its twin). The version, adopted and changelog go through packver.js, the one rule for packs and documents. */
+function checkKit(k, { err, keys, obj_, str }) {
+  keys('kit', k, ['type', 'app', 'apps', 'summary', 'file', 'members', 'version', 'adopted', 'changelog']);
+  if (!KIT_TYPES.includes(k.type)) err('kit.type', msg('libitem.v.one_of', { list: KIT_TYPES.join(', ') }));
+  if ('app' in k && (typeof k.app !== 'string' || !APP_RE.test(k.app))) err('kit.app', msg('libitem.v.kit_app'));
+  if ('apps' in k) {
+    if (!Array.isArray(k.apps) || k.apps.length > 8) err('kit.apps', msg('libitem.v.kit_apps'));
+    else k.apps.forEach((a, i) => { if (typeof a !== 'string' || !APP_RE.test(a)) err('kit.apps[' + i + ']', msg('libitem.v.kit_app_name')); });
+  }
+  if ('summary' in k) str('kit.summary', k.summary);
+  if (k.type === 'project-template') {
+    if (!('app' in k)) err('kit.app', msg('libitem.v.kit_app_req'));
+    if (!('file' in k)) err('kit.file', msg('libitem.v.kit_file_req'));
+    else if (obj_('kit.file', k.file)) {
+      keys('kit.file', k.file, ['format', 'data']);
+      const d = k.file.data;
+      if (k.file.format !== 'ifc-step') err('kit.file.format', msg('libitem.v.kit_file_format'));
+      if (typeof d !== 'string' || !d.trimStart().startsWith('ISO-10303-21;')) err('kit.file.data', msg('libitem.v.kit_file_data'));
+      else if (new TextEncoder().encode(d).length > MAX_KIT_BYTES) err('kit.file.data', msg('libitem.v.kit_file_big'));
+    }
+    if ('members' in k) err('kit.members', msg('libitem.v.kit_members_tpl'));
+  } else if (k.type === 'quick-kit') {
+    if ('file' in k) err('kit.file', msg('libitem.v.kit_file_qk'));
+    if (!('members' in k)) err('kit.members', msg('libitem.v.kit_members_req'));
+    else if (!Array.isArray(k.members) || !k.members.length || k.members.length > 200) err('kit.members', msg('libitem.v.kit_members_list'));
+    else k.members.forEach((m, i) => {
+      if (!obj_('kit.members[' + i + ']', m)) return;
+      keys('kit.members[' + i + ']', m, ['uuid', 'name']);
+      if (typeof m.uuid !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(m.uuid)) err('kit.members[' + i + '].uuid', msg('libitem.v.kit_member_uuid'));
+      if ('name' in m) str('kit.members[' + i + '].name', m.name);
+    });
+  }
+  const sub = {}; for (const f of ['version', 'adopted', 'changelog']) if (f in k) sub[f] = k[f];
+  for (const e of validatePackVersion(sub, 'kit').errors) { const i = e.indexOf(': '); err(e.slice(0, i), e.slice(i + 2)); }
+}
+
+export function validateItem(obj, { partial = false, content = false } = {}) {
   const errors = [];
   const err = (path, text) => { if (errors.length < 50) errors.push(path + ': ' + text); };
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { ok: false, errors: ['item: ' + msg('libitem.v.not_object')] };
@@ -484,7 +859,7 @@ export function validateItem(obj, { partial = false } = {}) {
   keys('item', obj, TOP_KEYS);
   const required = ['format', 'format_version', 'name', 'kind', 'category', 'plan', 'body', 'params'];
   if (!partial) required.push('uuid', 'version', 'license');
-  for (const k of required) if (!(k in obj)) err(k, msg('libitem.v.required'));
+  for (const k of required) if (!(k in obj)) err(k, msg(k === 'license' ? 'libitem.v.license_required' : 'libitem.v.required'));   // BK.155: a licence on every item, with its reason
 
   if ('format' in obj && obj.format !== FORMAT) err('format', msg('libitem.v.must_be', { value: FORMAT }));
   if ('format_version' in obj && obj.format_version !== FORMAT_VERSION) err('format_version', msg('libitem.v.must_be_1'));
@@ -499,8 +874,38 @@ export function validateItem(obj, { partial = false } = {}) {
     keys('ifc', obj.ifc, ['class', 'predefined']);
     if (typeof obj.ifc.class !== 'string' || !/^Ifc[A-Za-z]{2,60}$/.test(obj.ifc.class)) err('ifc.class', msg('libitem.v.ifc_class'));
     if ('predefined' in obj.ifc && (typeof obj.ifc.predefined !== 'string' || !/^[A-Z_]{1,60}$/.test(obj.ifc.predefined))) err('ifc.predefined', msg('libitem.v.enum'));
-  }
+    const okClass = typeof obj.ifc.class === 'string' && /^Ifc[A-Za-z]{2,60}$/.test(obj.ifc.class);
+    if (okClass && obj.kind === 'door' && obj.ifc.class !== 'IfcDoor') err('ifc.class', msg('libitem.v.ifc_door'));
+    if (okClass && obj.kind === 'window' && obj.ifc.class !== 'IfcWindow') err('ifc.class', msg('libitem.v.ifc_window'));
+  } else if (!('ifc' in obj) && ELEMENT_KINDS.includes(obj.kind)) err('ifc', msg('libitem.v.ifc_required'));   // BK.96: no class, no upload
 
+  // BK.18: LOD and classification codes. Their shape is always checked; that they are there is a content rule ({ content: true }; the server's twin is
+  // LibraryCatalog::contentRules, its switch LIBRARY_CONTENT_RULES).
+  const lodNow = obj.kind === 'type' && obj.type && typeof obj.type === 'object' ? (obj.type.lod ?? obj.lod) : obj.lod;
+  if ('lod' in obj && !LOD_SCALE.includes(obj.lod)) err('lod', msg('libitem.v.lod', { list: LOD_SCALE.join(', ') }));
+  let classCodes = 0;
+  if ('classification' in obj) {
+    if (!Array.isArray(obj.classification) || obj.classification.length > 12) err('classification', msg('libitem.v.class_list'));
+    else {
+      const seenSys = new Set();
+      obj.classification.forEach((c, i) => {
+        const q = 'classification[' + i + ']';
+        if (!obj_(q, c)) return;
+        keys(q, c, ['system', 'code', 'title']);
+        if (typeof c.system !== 'string' || !CLASSIFICATION_SYSTEMS.includes(c.system)) err(q + '.system', msg('libitem.v.one_of', { list: CLASSIFICATION_SYSTEMS.join(', ') }));
+        else if (seenSys.has(c.system)) err(q + '.system', msg('libitem.v.class_twice'));
+        else seenSys.add(c.system);
+        if (typeof c.code !== 'string' || !CLASS_CODE_RE.test(c.code)) err(q + '.code', msg('libitem.v.class_code'));
+        else classCodes++;
+        if ('title' in c) str(q + '.title', c.title);
+      });
+    }
+  }
+  if (content && typeof obj.kind === 'string') {
+    if (LOD_KINDS.includes(obj.kind) && (lodNow === undefined || lodNow === null)) err(obj.kind === 'type' ? 'type.lod' : 'lod', msg('libitem.v.lod_required'));
+    const annot = obj.ifc && typeof obj.ifc === 'object' && obj.ifc.class === 'IfcAnnotation';
+    if (CLASSIFIED_KINDS.includes(obj.kind) && !annot && classCodes === 0 && (!('classification' in obj) || (Array.isArray(obj.classification) && !obj.classification.length))) err('classification', msg('libitem.v.class_required'));
+  }
   if ('plan' in obj && obj_('plan', obj.plan)) {
     const plan = obj.plan;
     keys('plan', plan, ['layers', 'entities']);
@@ -703,6 +1108,40 @@ export function validateItem(obj, { partial = false } = {}) {
     if ('body' in obj && obj.body !== null) err('body', msg('libitem.v.template_body'));
     if (obj.plan && Array.isArray(obj.plan.entities) && obj.plan.entities.length) err('plan', msg('libitem.v.template_plan'));
     if ('ports' in obj || 'variants' in obj) err('item', msg('libitem.v.template_extra'));
+  }
+  // BK.21: a type item (what an element is made of): the block, the class, no geometry. The recipe is type-pack.js's to read.
+  const isType = obj.kind === 'type';
+  if ('type' in obj) {
+    if (!isType) err('type', msg('libitem.v.type_kind'));
+    else if (obj_('type', obj.type)) checkTypeBlock(obj.type, obj, { err, num, keys, obj_ });
+  } else if (isType) err('type', msg('libitem.v.type_required'));
+  if (isType) {
+    if (!obj.ifc || typeof obj.ifc !== 'object' || Array.isArray(obj.ifc)) err('ifc', msg('libitem.v.type_ifc_required', { list: TYPE_IFC_CLASSES.join(', ') }));
+    else if (typeof obj.ifc.class === 'string' && !TYPE_IFC_CLASSES.includes(obj.ifc.class)) err('ifc.class', msg('libitem.v.type_ifc_class', { list: TYPE_IFC_CLASSES.join(', ') }));
+    // 0.11 su-finish-11 barriers: element barrier, IfcRailingType and category types/barriers go together, and only together
+    const elNow = obj.type && typeof obj.type === 'object' && !Array.isArray(obj.type) ? obj.type.element : undefined;
+    const clsNow = obj.ifc && typeof obj.ifc === 'object' && !Array.isArray(obj.ifc) ? obj.ifc.class : undefined;
+    if (elNow === 'barrier') {
+      if (typeof clsNow === 'string' && TYPE_IFC_CLASSES.includes(clsNow) && clsNow !== BARRIER_IFC_CLASS) err('ifc.class', msg('libitem.v.barrier_ifc'));
+      if (obj.category !== BARRIER_CATEGORY) err('category', msg('libitem.v.barrier_cat'));
+    } else {
+      if (clsNow === BARRIER_IFC_CLASS) err('ifc.class', msg('libitem.v.barrier_ifc_only'));
+      if (obj.category === BARRIER_CATEGORY) err('category', msg('libitem.v.barrier_cat_only'));
+    }
+    if ('body' in obj && obj.body !== null) err('body', msg('libitem.v.type_body'));
+    if (obj.plan && Array.isArray(obj.plan.entities) && obj.plan.entities.length) err('plan', msg('libitem.v.type_plan'));
+    if ('ports' in obj || 'variants' in obj) err('item', msg('libitem.v.type_extra'));
+  }
+  // BK.98: a kit item (a project template or a Quick Kit shared through the Library), versioned like every pack (packver.js)
+  const isKit = obj.kind === 'kit';
+  if ('kit' in obj) {
+    if (!isKit) err('kit', msg('libitem.v.kit_kind'));
+    else if (obj_('kit', obj.kit)) checkKit(obj.kit, { err, keys, obj_, str });
+  } else if (isKit) err('kit', msg('libitem.v.kit_required'));
+  if (isKit) {
+    if ('body' in obj && obj.body !== null) err('body', msg('libitem.v.kit_body'));
+    if (obj.plan && Array.isArray(obj.plan.entities) && obj.plan.entities.length) err('plan', msg('libitem.v.kit_plan'));
+    if ('ports' in obj || 'variants' in obj) err('item', msg('libitem.v.kit_extra'));
   }
   if (isReg) {
     if ('body' in obj && obj.body !== null) err('body', msg('libitem.v.regulation_body'));
@@ -1171,6 +1610,9 @@ function sourceAttrs(attrs) {
   return out;
 }
 
+/** 'door' | 'window' for the doors and windows categories, else null. */
+export const opening = (category) => (category === 'openings/doors' ? 'door' : category === 'openings/windows' ? 'window' : null);
+
 /** A taxonomy key suggested from free text (KCL category, IFC class, file name); null when nothing fits. */
 export function suggestCategory(text) {
   const t = String(text || '').toLowerCase();
@@ -1182,6 +1624,8 @@ export function suggestCategory(text) {
     [/warm|holding|heated|hot well|food well/, 'foodservice/holding'], [/ice/, 'foodservice/ice'],
     [/beverage|coffee|tea|soda|dispenser/, 'foodservice/beverage'], [/mixer|slicer|prep|scale|processor/, 'foodservice/prep'],
     [/serving|display|sneeze|buffet|cashier|tray/, 'foodservice/serving'],
+    // after the foodservice words, so a "two-door reach-in" stays refrigeration
+    [/\bdoors?\b/, 'openings/doors'], [/\bwindows?\b/, 'openings/windows'],
   ];
   for (const [re, key] of rules) if (re.test(t)) return key;
   return null;
@@ -1244,7 +1688,8 @@ export function itemsFromCsv(text, { category = null, kind = null } = {}) {
     if (cat && CATEGORIES[cat]) it.category = cat;
     else { const s = suggestCategory(name); it.category = s || 'other/other'; notes.push(cat ? msg('libitem.csv.category_unknown', { row: line, name, category: cat, set: it.category }) : msg('libitem.csv.category_missing', { row: line, name, set: it.category })); }
     const k = get('kind') || kind;
-    it.kind = KINDS.includes(k) ? k : it.category.startsWith('furniture') || it.category.startsWith('casework') ? 'furniture' : 'equipment';
+    it.kind = KINDS.includes(k) ? k : opening(it.category) || (it.category.startsWith('furniture') || it.category.startsWith('casework') ? 'furniture' : 'equipment');
+    if (opening(it.category) && !get('ifc_class')) it.ifc.class = opening(it.category) === 'door' ? 'IfcDoor' : 'IfcWindow';
     const cls = get('ifc_class');
     if (/^Ifc[A-Za-z]{2,60}$/.test(cls)) it.ifc.class = cls;
     boxItemGeometry(it, w, d, h > 0 ? h : 0, z > 0 ? z : 0, name);
@@ -1308,7 +1753,10 @@ export function itemFromMesh(bytes, kind, { units = null, upAxis = null, name = 
   if (hull.length >= 3) it.plan.entities.push({ type: 'poly', layer: 'EQUIP', color: null, pts: hull, closed: true });
   it.params = { width: r4(maxX - minX), depth: r4(maxY - minY), height: r4(maxZ - minZ) };
   const s = suggestCategory(it.name);
-  if (s) { it.category = s; notes.push(msg('libitem.category.suggested_name', { category: s })); }
+  if (s) {
+    it.category = s; notes.push(msg('libitem.category.suggested_name', { category: s }));
+    const o = opening(s); if (o) { it.kind = o; it.ifc = { ...(it.ifc || {}), class: o === 'door' ? 'IfcDoor' : 'IfcWindow' }; }
+  }
   else notes.push(msg('libitem.category.set', { category: 'other/other' }));
   return { items: [it], notes };
 }
@@ -1855,18 +2303,31 @@ function mtextLines(s) {
 // ---------------------------------------------------------------------------
 // RFA (family file): PartAtom only
 
-/** info = readRevit() result. Title, category, params; geometry is not read (undocumented): a box from W/D/H, else no body. */
-export function itemFromRfa(info) {
+/**
+ * info = readRevit() result. Title, category, params; geometry is not read (undocumented): a box from W/D/H, else no body.
+ * PO.4: the family's types (info.family.types, from the file's own type list) — or opts.types, the rows of a type catalog (.txt)
+ * read with parseTypeCatalog — become the item's variants: one row per type with the values that differ between types and, where a
+ * type has Width and Depth, its own box. One type only: its values fill the item (most families keep their sizes on the type).
+ */
+export function itemFromRfa(info, opts = {}) {
   const fam = info && info.family;
   if (!fam) return { items: [], notes: [msg('libitem.rfa.no_family')] };
   const notes = [];
   const it = baseItem(fam.title || info.fileName || 'Family');
   const params = {};
   for (const g of fam.groups || []) for (const p of g.params || []) if (p.name && p.value !== undefined && p.value !== '') params[p.name] = String(p.value);
-  it.source_attrs = sourceAttrs(params);
-  const find = (...names) => { for (const n of names) for (const k of Object.keys(params)) if (k.toLowerCase() === n) { const v = parseLength(params[k], 304.8); if (Number.isFinite(v) && v > 0) return v; } return null; };
-  const w = find('width', 'overall width', 'length'), d = find('depth', 'overall depth'), h = find('height', 'overall height');   // i18n-ignore: parameter names in the file
-  const pinfo = attrsInfo({ MANUFACTURER: params.Manufacturer || '', MODEL: params.Model || '' });
+  const types = (Array.isArray(opts.types) && opts.types.length ? opts.types : fam.types || []).filter((t) => t && t.name).slice(0, VARIANT_LIMITS.rows);
+  if ((opts.types || []).length > VARIANT_LIMITS.rows || (fam.types || []).length > VARIANT_LIMITS.rows) notes.push(msg('libitem.rfa.types_cut', { n: VARIANT_LIMITS.rows }));
+  const typeParams = (t) => { const o = {}; for (const p of t.params || []) if (p.name && p.value !== undefined && p.value !== '') o[p.name] = String(p.value); return o; };
+  const first = types.length ? typeParams(types[0]) : {};
+  const all = { ...params, ...first };   // the first type is the default: its values win over the family's own
+  it.source_attrs = sourceAttrs(all);
+  const sizeIn = (o) => {
+    const find = (...names) => { for (const n of names) for (const k of Object.keys(o)) if (k.toLowerCase() === n) { const v = parseLength(o[k], 304.8); if (Number.isFinite(v) && v > 0) return v; } return null; };
+    return { w: find('width', 'overall width', 'length'), d: find('depth', 'overall depth'), h: find('height', 'overall height') };   // i18n-ignore: parameter names in the file
+  };
+  const { w, d, h } = sizeIn(all);
+  const pinfo = attrsInfo({ MANUFACTURER: all.Manufacturer || '', MODEL: all.Model || '' });
   it.maker = clip(pinfo.maker); it.model = clip(pinfo.model);
   it.description = clip('Family ' + (fam.title || '') + (fam.categories?.length ? ' (' + fam.categories.join(', ') + ')' : '') + '.');
   if (w && d) {
@@ -1876,11 +2337,101 @@ export function itemFromRfa(info) {
     it.body = null;
     notes.push(msg('libitem.rfa.no_geometry'));
   }
+  if (types.length > 1) {
+    // columns: the parameters whose value is not the same in every type (the rest are the item's own data)
+    const per = types.map(typeParams);
+    const names = [];
+    for (const o of per) for (const k of Object.keys(o)) if (!names.includes(k)) names.push(k);
+    const differs = names.filter((k) => per.some((o) => (o[k] ?? '') !== (per[0][k] ?? '')));
+    const cols = [], used = new Set();
+    for (const k of differs.slice(0, VARIANT_LIMITS.columns)) {
+      let key = k.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 70) || 'value', n = 2;
+      while (used.has(key)) key = key.replace(/_\d+$/, '') + '_' + n++;
+      used.add(key);
+      cols.push({ key, label: clip(k, 80), name: k });
+    }
+    if (differs.length > VARIANT_LIMITS.columns) notes.push(msg('libitem.rfa.columns_cut', { n: VARIANT_LIMITS.columns }));
+    if (!cols.length) cols.push({ key: 'type', label: 'Type', name: null });   // i18n-ignore: item data
+    const ids = new Set();
+    const rows = types.map((t, i) => {
+      let id = String(t.name).replace(/[^A-Za-z0-9_.-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 54) || 'type', n = 2;
+      while (ids.has(id)) id = id.replace(/-\d+$/, '') + '-' + n++;
+      ids.add(id);
+      const o = per[i], row = { id, name: clip(t.name, 120), values: {} };
+      for (const c of cols) row.values[c.key] = c.name === null ? clip(t.name, 120) : clip(o[c.name] ?? '', 200);
+      const sz = sizeIn({ ...params, ...o });
+      if (sz.w && sz.d) {
+        row.footprint = { x: r4(-sz.w / 2), y: r4(-sz.d), w: r4(sz.w), d: r4(sz.d) };
+        row.body = sz.h ? { type: 'box', x: r4(-sz.w / 2), y: r4(-sz.d), z: 0, w: r4(sz.w), d: r4(sz.d), h: r4(sz.h) } : null;
+      }
+      return row;
+    });
+    it.variants = { columns: cols.map(({ key, label }) => ({ key, label })), rows, default: rows[0].id };
+    notes.push(msg(opts.types ? 'libitem.rfa.types_catalog' : 'libitem.rfa.types', { n: rows.length }));
+  } else if (types.length === 1 && types[0].name && types[0].name !== fam.title) {
+    notes.push(msg('libitem.rfa.one_type', { name: clip(types[0].name, 120) }));
+  }
   const sug = suggestCategory((fam.categories || []).join(' ') + ' ' + it.name);
   if (sug) { it.category = sug; notes.push(msg('libitem.category.suggested_family', { category: sug })); }
   else notes.push(msg('libitem.category.set', { category: 'other/other' }));
   if (/furniture/i.test((fam.categories || []).join(' '))) { it.kind = 'furniture'; it.category = sug || 'furniture/other'; }
   return { items: [it], notes };
+}
+
+/**
+ * PO.4: a type catalog — the .txt file that sits beside a family file with the same name, one line per type.
+ * First line: an empty cell, then "Name##kind##unit" per column (e.g. Width##LENGTH##MILLIMETERS); each later line: the type's name,
+ * then its values. Comma-separated, quotes as in CSV. → [{name, params[{name, value}]}] (a length carries its unit so parseLength reads it);
+ * [] when the text is not a type catalog.
+ */
+export function parseTypeCatalog(text) {
+  const rows = csvRows(String(text || '').replace(/^﻿/, ''));
+  if (rows.length < 2 || !rows[0].slice(1).some((c) => /##/.test(c))) return [];
+  const UNIT = { millimeters: 'mm', centimeters: 'cm', meters: 'm', inches: 'in', feet: 'ft', decimal_inches: 'in', decimal_feet: 'ft' };
+  const cols = rows[0].slice(1).map((c) => { const [name, kind = '', unit = ''] = String(c).split('##'); return { name: name.trim(), kind: kind.trim().toLowerCase(), unit: UNIT[unit.trim().toLowerCase().replace(/\s+/g, '_')] || '' }; });
+  const out = [];
+  for (const r of rows.slice(1)) {
+    const name = String(r[0] ?? '').trim();
+    if (!name) continue;
+    const params = [];
+    cols.forEach((c, i) => {
+      const v = String(r[i + 1] ?? '').trim();
+      if (!c.name || v === '') return;
+      params.push({ name: c.name, value: c.kind === 'length' && c.unit && /^-?\d+(\.\d+)?$/.test(v) ? v + ' ' + c.unit : v });
+    });
+    out.push({ name, params });
+    if (out.length >= 500) break;
+  }
+  return out;
+}
+function csvRows(text) {
+  const rows = []; let row = [], cell = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) { if (ch === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += ch; }
+    else if (ch === '"') q = true;
+    else if (ch === ',') { row.push(cell); cell = ''; }
+    else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(cell); cell = ''; if (row.some((c) => c !== '')) rows.push(row); row = []; }
+    else cell += ch;
+  }
+  row.push(cell); if (row.some((c) => c !== '')) rows.push(row);
+  return rows;
+}
+
+/**
+ * PO.4: a family file's data on another file's shape. `data` = the item made from the .rfa (name, maker, model, category, parameters,
+ * types); `shape` = an item read from an IFC, glTF or OBJ file of the same name (its real geometry). The result is the family's
+ * item with that plan and body; its types keep their values but lose their stand-in boxes (one shape was given, not one per type).
+ */
+export function itemWithShape(data, shape) {
+  const out = { ...data, plan: shape.plan, body: shape.body, clearances: shape.clearances || data.clearances || [] };
+  if (shape.ports) out.ports = shape.ports;
+  const b = bodyBox(shape.body);
+  out.params = { ...(data.params || {}) };
+  if (b) { out.params.width = b.w; out.params.depth = b.d; out.params.height = b.h; }
+  if (shape.ifc && shape.ifc.class && shape.ifc.class !== 'IfcBuildingElementProxy') out.ifc = shape.ifc;
+  if (data.variants) out.variants = { ...data.variants, rows: data.variants.rows.map(({ body, footprint, ...r }) => r) };
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -1936,7 +2487,6 @@ export function previewSvg(item) {
   const s = Math.min((TW - 2 * M) / w, (TH - 2 * M) / h), ox = (TW - w * s) / 2, oy = (TH - h * s) / 2;
   const f = (v) => String(Math.round(v * 10) / 10);
   const X = (x) => f(ox + (x - bb[0]) * s), Y = (y) => f(oy + (bb[3] - y) * s);
-  const esc = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   const pathOf = (pts, close) => 'M' + pts.map(([x, y]) => X(x) + ',' + Y(y)).join('L') + (close ? 'Z' : '');
   const dOf = (e) => {
     if (e.type === 'line') return 'M' + X(e.x1) + ',' + Y(e.y1) + 'L' + X(e.x2) + ',' + Y(e.y2);
@@ -2042,4 +2592,27 @@ export function cleanItem(item) {
   const out = {};
   for (const [k, v] of Object.entries(item)) if (!k.startsWith('_')) out[k] = v;
   return out;
+}
+
+/**
+ * BK.98: a project template or a Quick Kit as a format-1 library item, ready to upload at /library/upload (the same submission flow as every item:
+ * review, licence, attestation; the Library fills uuid, version, licence and provenance). Pure; both apps' pickers and the tools call it.
+ *   kitItem({ type: 'project-template', name, app, summary, ifcText, version = '0.1.0', added = ['First version'], date, description })
+ *   kitItem({ type: 'quick-kit', name, apps, summary, members: [{ uuid, name }], version, added, date, description })
+ * -> { ok, item, errors[] }: the item is checked with validateItem(partial) before it is handed back.
+ */
+export function kitItem({ type, name, app = '', apps = [], summary = '', ifcText = '', members = [], version = '0.1.0', added = ['First version'], date = null, description = '' } = {}) {
+  const day = date || new Date().toISOString().slice(0, 10);
+  const kit = { type };
+  if (type === 'project-template') { kit.app = app; kit.file = { format: 'ifc-step', data: String(ifcText) }; }
+  else { if (apps.length) kit.apps = apps; kit.members = members.map((m) => (m.name ? { uuid: m.uuid, name: String(m.name).slice(0, LIMITS.text) } : { uuid: m.uuid })); }
+  if (summary) kit.summary = String(summary).slice(0, LIMITS.text);
+  kit.version = version;
+  kit.changelog = [{ version, date: day, added: added.filter(Boolean) }];
+  const item = {
+    format: FORMAT, format_version: FORMAT_VERSION, name: String(name || '').slice(0, 200), kind: 'kit', category: type === 'project-template' ? 'kits/templates' : 'kits/quick',
+    ...(description ? { description: String(description).slice(0, LIMITS.text) } : {}), plan: { layers: [], entities: [] }, body: null, params: {}, kit,
+  };
+  const v = validateItem(item, { partial: true });
+  return { ok: v.ok, item, errors: v.errors };
 }

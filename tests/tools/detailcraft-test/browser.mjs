@@ -51,9 +51,12 @@ const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, a
 // host.js opens files with the File System Access picker when there is one; headless runs drive the plain
 // <input type=file> instead (Playwright's file chooser), as tools/partcraft-test/browser.mjs does
 await ctx.addInitScript(() => { window.showOpenFilePicker = undefined; });
+if (process.env.NOBATCH) await ctx.addInitScript(() => { try { localStorage.setItem('detailcraft.nobatch', '1'); } catch (e) { /* none */ } });   // 0.10 PERF.36: the per-part scene, to tell a batching problem from another
 // 0.7 WS.13: CC_WORKSPACE=docked|toolbox runs the suite with that workspace layout on (Settings › Global › Layout)
 // (without it: classic, whatever a stored --state remembers)
 await ctx.addInitScript((w) => { try { if (w) localStorage.setItem('cc-workspace', w); else localStorage.removeItem('cc-workspace'); } catch (e) { /* no storage: classic */ } }, process.env.CC_WORKSPACE || '');
+// FX.314: the "I'm new here" offer (app-newhere.js) opens over a fresh profile and covers the Properties buttons; a person says No thanks once, the run does it up front
+await ctx.addInitScript(() => { try { if (!localStorage.getItem('cc-newhere')) localStorage.setItem('cc-newhere', 'skipped'); } catch (e) { /* none */ } });
 const page = await ctx.newPage();
 // CC_WORKSPACE: after a load, wait until the layout is mounted (it starts once the app has drawn), as a person would see it
 const wsSettled = (p) => { if (!process.env.CC_WORKSPACE) return; for (const m of ['goto', 'reload']) { const f = p[m].bind(p); p[m] = async (...a) => { const r = await f(...a); await p.waitForFunction(() => !document.querySelector('[data-detailcraft]') || document.querySelector('main')?.classList.contains('ws-on') || window.matchMedia('(max-width: 760px)').matches, null, { timeout: 30000 }).catch(() => {}); return r; }; }
@@ -267,7 +270,10 @@ try {
   ok(await dc(() => window.detailcraft.model.state.connections.length) === 2, 'End plates: both beam ends connected');
   const len = await dc(() => window.detailcraft.built.parts.find((p) => p.type === 'beam').length);
   ok(Math.abs(len - (6000 - 2 * (309.88 / 2 + 20))) < 1e-6, 'beam cut back to the plates: ' + len.toFixed(2));
+  // FX.314: the Part marks list is a fold of the left panel (Auto-focus panel keeps one section open); a person opens it first
+  const openMarks = async () => { await page.evaluate(() => { const ul = document.querySelector('[data-marks]'); if (ul.classList.contains('af-collapsed')) ul.closest('.dc-sec').querySelector('[data-af]')?.click(); }); await page.waitForSelector('[data-marks] button', { state: 'visible' }); };
   // select a column from the marks list, base plate, then Similar
+  await openMarks();
   await page.click('[data-marks] button:has-text("c1")');
   ok((await dc(() => window.detailcraft.selection?.kind)) === 'member', 'marks list selects a column');
   await act('baseplate');
@@ -303,6 +309,7 @@ try {
   ok(await dc(() => window.detailcraft.model.state.connections.length === 4 && window.detailcraft.model.state.footings.length === 1), 'reopened: members, connections and footing back');
 
   // ---- unsaved changes → in-page dialog, focus back ----
+  await openMarks();
   await page.click('[data-marks] button:has-text("b1")');
   await page.click('[data-props] button:has-text("Delete")');
   ok(await dc(() => window.detailcraft.model.dirty), 'a delete makes the model dirty');
@@ -325,17 +332,17 @@ try {
   await page.waitForSelector('[data-import-report]', { timeout: 30000 });
   await settle();
   const imp = await dc(() => ({ n: window.detailcraft.model.state.members.length, lv: window.detailcraft.model.state.levels.map((l) => l.name).join(','), g: window.detailcraft.model.state.grids.x.length + window.detailcraft.model.state.grids.y.length, dirty: window.detailcraft.model.dirty, rows: [...document.querySelectorAll('[data-import-report] tbody tr')].map((r) => r.textContent) }));
-  ok(imp.n === 8 && imp.lv === 'Ground,First' && imp.g === 4 && imp.dirty, 'IFC imported: 8 members, levels Ground and First, 4 grid lines, model not saved yet', JSON.stringify(imp));
-  ok(imp.rows.length === 4 && imp.rows.some((r) => r.includes('IfcWall')) && imp.rows.some((r) => r.includes('unequal-leg angle')), 'import report lists what was not brought in, by class (' + imp.rows.length + ' rows)');
+  ok(imp.n === 9 && imp.lv === 'Ground,First' && imp.g === 4 && imp.dirty, 'IFC imported: 9 members (its 150 x 90 angle is the catalog UEA since 0.9), levels Ground and First, 4 grid lines, model not saved yet', JSON.stringify(imp));
+  ok(imp.rows.length === 3 && imp.rows.some((r) => r.includes('IfcWall')), 'import report lists what was not brought in, by class (' + imp.rows.length + ' rows)');
   await page.screenshot({ path: path.join(OUT, '07b-ifc-import-report.png') });
   await page.keyboard.press('Enter');
   await settle();
   ok(await dc(() => !document.querySelector('dialog[open]') && document.activeElement?.closest('.dc-tools') !== null), 'OK closes the report; focus back on the toolbar');
-  ok((await page.textContent('[data-status]')).startsWith('Imported ios-steel-ifc2x3.ifc: 8 members'), 'status line sums the import');
+  ok((await page.textContent('[data-status]')).startsWith('Imported ios-steel-ifc2x3.ifc: 9 members'), 'status line sums the import');
   // 0.4 D11: its two holes and the bolt came in; the bolt is loose, listed in the Model panel with a way to remove it
   const imp2 = await dc(() => { const d = window.detailcraft; return { holes: d.model.state.members.reduce((t, m) => t + m.holes.length, 0), bolts: d.model.state.bolts.length, built: d.built.bolts.length }; });
   ok(imp2.holes === 2 && imp2.bolts === 1 && imp2.built === 1, 'the file\'s 2 holes and its bolt came in (0.4 D11)', JSON.stringify(imp2));
-  ok(await dc(() => window.detailcraft.built.parts.length === 8 && window.detailcraft.built.problems.length === 0), 'imported members build into 8 parts with no problems');
+  ok(await dc(() => window.detailcraft.built.parts.length === 9 && window.detailcraft.built.problems.length === 0), 'imported members build into 9 parts with no problems');
   await page.screenshot({ path: path.join(OUT, '07c-ifc-imported.png') });
   await dc(() => window.detailcraft.setSelection([]));
   await settle();

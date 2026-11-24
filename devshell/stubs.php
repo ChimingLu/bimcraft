@@ -46,6 +46,13 @@ if (!function_exists('slugify')) {
         return trim(substr($s, 0, 120), '-');
     }
 }
+// Screenshot mode (helpers.php, 2026-11-08) is a /lab-only staff tool: a packed edition is never in it. header.inc, app-bar.inc, app-settings.inc and app-about.inc call these.
+if (!function_exists('shot_mode')) {
+    function shot_mode(): bool { return false; }
+}
+if (!function_exists('shot_version')) {
+    function shot_version(): string { return '0.9'; }
+}
 
 if (!class_exists('Catalog')) {
     final class Catalog
@@ -58,12 +65,30 @@ if (!class_exists('Catalog')) {
             if (isset($d['mount_rows'][$slug])) return $d['mount_rows'][$slug];   // an app SuperCad Studio hosts (edition-super.php)
             return isset($d['others'][$slug]) ? ['slug' => $slug, 'name' => $d['others'][$slug], 'open_in' => []] : null;
         }
+        /** As the site's Catalog::anyApp (Help::compileApp): here the same lookup as app(), the apps not in this repo are name-only rows. */
+        public static function anyApp(string $slug): ?array
+        {
+            return self::app($slug);
+        }
         /** Only this app runs here; links to other apps are never shown. */
         public static function openIn(array $app, string $area): bool
         {
             return $app['slug'] === devshell_app()['app']['slug'];
         }
         public static function areas(): array { return []; }
+    }
+}
+
+if (!class_exists('RoadmapCatalog')) {
+    /** Only what the shell components call (app-settings.inc's Library link, owner 2026-11-22): the site's keyForSlug, same keys. Closing 0.11 (FX.458). */
+    final class RoadmapCatalog
+    {
+        public const APPS = ['cad' => 1, 'bim' => 1, 'model' => 1, 'markup' => 1, 'takeoff' => 1, 'civil' => 1, 'detail' => 1, 'part' => 1, 'studio' => 1, 'super' => 1];
+        public static function keyForSlug(string $slug): ?string
+        {
+            $k = preg_replace('/craft$/', '', $slug);
+            return is_string($k) && $k !== $slug && isset(self::APPS[$k]) ? $k : null;
+        }
     }
 }
 
@@ -120,8 +145,10 @@ if (!class_exists('AppBuilds')) {
         public static function extras(array $build): array { return array_values(array_filter(self::EXTRA_KEYS, fn($k) => ($build['manifest'][$k] ?? false) === true)); }
         public static function extraScript(string $key): string { return '/assets/js/app-' . $key . '.js'; }
         /** Workspace layouts (0.7 WS.6), as the site's AppBuilds::workspaces / workspaceAdapter / hasWorkspaces / workspaceConfig. */
-        public const WORKSPACE_BUILTINS = ['docked', 'toolbox'];
-        public const WORKSPACE_MODULES = ['/assets/js/app-workspace.js', '/assets/js/app-workspace-format.js', '/assets/js/app-workspace-popout.js', '/assets/js/app-workspace-input.js', '/assets/js/app-workspace-extras.js', '/assets/js/app-workspace-arrange.js', '/assets/js/i18n.js'];
+        public const WORKSPACE_BUILTINS = ['docked', 'toolbox', 'autorev', 'duncan', 'vector', 'sketch', 'rhino', 'pro-cad1', 'pro-cad2', 'pro-cad3', 'pro-cad4', 'drafting'];   // keep equal to AppBuilds::WORKSPACE_BUILTINS (it was left at two, so every browser edition and Studio showed the other layouts as "not in <app> yet")
+        public const WORKSPACE_MODULES = ['/assets/js/app-workspace.js', '/assets/js/app-workspace-format.js', '/assets/js/app-workspace-popout.js', '/assets/js/app-windows.js', '/assets/js/app-workspace-input.js', '/assets/js/app-workspace-extras.js', '/assets/js/app-workspace-icons.js', '/assets/js/app-workspace-vector.js', '/assets/js/app-workspace-arrange.js', '/assets/js/app-state.js', '/assets/js/app-workspace-blocks.js', '/assets/js/app-workspace-overflow.js', '/assets/js/app-workspace-tools.js', '/assets/js/app-workspace-edit.js', '/assets/js/app-cmdline.js', '/assets/js/i18n.js'];
+        public const WORKSPACE_BLOCK_MODULES = ['/assets/js/app-dock.js', '/assets/js/app-block-core.js', '/assets/js/app-block-index.js', '/assets/js/app-block-titlebar.js', '/assets/js/app-block-craft.js', '/assets/js/app-block-commandline.js', '/assets/js/app-block-viewoverlays.js', '/assets/js/app-block-ribbonx.js', '/assets/js/app-block-statusx.js', '/assets/js/app-block-modeltabs.js', '/assets/js/app-block-tone.js', '/assets/js/app-block-theme.js', '/assets/js/app-block-density.js', '/assets/js/app-block-labels.js', '/assets/js/app-block-menuset-drafting.js'];   // 0.11: keep equal to AppBuilds::WORKSPACE_BLOCK_MODULES (the site lists them behind WORKSPACE_BLOCK_FILES; a packed page always carries them)
+        public const WORKSPACE_BLOCK_CSS = ['/assets/css/app-block.css', '/assets/css/app-dock.css'];
         public static function workspaces(array $build): array
         {
             $w = $build['manifest']['workspaces'] ?? [];

@@ -31,6 +31,8 @@
  *   v.project([x, y, z]) → page {x, y} | null      (labels over the canvas)
  *   v.startWalk(point, opts) / v.stopWalk() / v.walk   walk mode (0.4 B18): eye height, gravity, collision; keys and drag
  *   v.walkPick = (point | null) => …          while set, a click hands over the point it hits (where to start walking)
+ *   v.previewStart() / previewAdd(pieces) / previewEnd()   0.11 PERF.8: the model drawn as its pieces arrive from the geometry worker (ifc-model.js
+ *                                              onPieces), plain shaded, not pickable; setModel replaces it. v.previewCount = meshes drawn so far
  *   v.setModel(m2, { add: true })  removeModel(mi)  setModelVisible(mi, on)  setModelMatrix(mi, m4)  keyBounds(keys)
  *                                              federation (0.4 B16): one layer per model, keys never collide
  *
@@ -41,7 +43,7 @@
  */
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { Visibility, batchIndex, batchEdges, edgeIndex, boundsOf, boundsMapOf, SOLID } from './ifc-vis.js';
+import { Visibility, batchIndex, batchEdges, batchEdgesAsync, edgeIndex, boundsOf, boundsMapOf, SOLID } from './ifc-vis.js';
 import { KEY_SPAN } from './ifc-model.js';
 import { runOf, runEdges, faceRegion, snapTo } from './measure.js';
 import { cleanVolume, cellPlanes, polyhedron, modelSpec, capSpec, specKey, clipGlsl } from './section-volume.js';
@@ -217,6 +219,7 @@ export class Viewer3D {
    * or another model added to the scene).
    */
   setModel(model, { keepCamera = false, add = false } = {}) {
+    if (!add) this.previewEnd();
     const cam = (keepCamera || add) && !this.box.isEmpty() ? { p: this.camera.position.clone(), t: this.controls.target.clone() } : null;
     const mi = Math.floor((model.keyBase || 0) / KEY_SPAN);
     this.select(null);
@@ -273,10 +276,11 @@ export class Viewer3D {
       } else {
         L.box.union(geo.boundingBox);
         if (drawEdges) {
-          const ed = batchEdges(b, 30);
+          // 0.10 PERF.8: the edge lines are worked out after the model is on screen, a slice at a time (setModel used to hold the page for 1.5 s at
+          // 683k triangles): the line object starts empty and gets its edges when its batch is done
+          const ed = { positions: new Float32Array(0), ids: new Uint32Array(0), s0: new Uint32Array(0), sn: new Uint32Array(0) };
           const eg = new THREE.BufferGeometry();
           eg.setAttribute('position', new THREE.BufferAttribute(ed.positions, 3));
-          eg.computeBoundingSphere();
           const lines = new THREE.LineSegments(eg, [
             this.clipped(new THREE.LineBasicMaterial({ color: this.colors.edge, transparent: true, opacity: 0.55 })),
             this.clipped(new THREE.LineBasicMaterial({ color: this.colors.edge, transparent: true, opacity: 0.08, depthWrite: false })),
@@ -285,15 +289,127 @@ export class Viewer3D {
           lines.visible = this.edgesOn;
           g.add(lines);
           L.edges.push(lines);
+          (L.edgeJobs ||= []).push({ lines, b });
         }
       }
     }
+    this.fillEdges(L);
+    this.prepareHits(L);
     this.relist();
     this.applyVisibility(false);
     if (this.colorMap) this.setColors(this.colorMap);   // a rebuild keeps Color by
     if (this.clip.length) this.updateCaps();
     if (cam) { this.camera.position.copy(cam.p); this.controls.target.copy(cam.t); this.controls.update(); this.render(); }
     else this.view('iso');
+  }
+
+  /**
+   * 0.11 PERF.8: progressive display. A new file's model is drawn while it opens: each group of pieces the geometry worker sends (world space,
+   * see ifc-model.js onPieces) is merged, once a frame, into one vertex-coloured mesh; its arrays are let go once the card has them. The camera
+   * fits what has arrived until the person moves it. Spaces (pass 1) are left out, as the viewer hides them. setModel removes all of it.
+   */
+  previewStart() {
+    this.previewEnd();
+    this.select(null);
+    for (const L of this.layers.values()) this.disposeLayer(L);
+    this.layers.clear(); this.matrices.clear(); this.hiddenModels.clear();
+    this.relist();
+    const group = new THREE.Group();
+    this.root.add(group);
+    const P = this.preview = { group, mat: new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), box: new THREE.Box3(), fitted: 0, moved: false, queue: [], raf: 0 };
+    P.onMove = () => { P.moved = true; };
+    this.controls.addEventListener('start', P.onMove);
+    this.previewCount = 0;
+    this.render();
+  }
+  previewAdd(pieces) {
+    const P = this.preview;
+    if (!P) return;
+    for (const p of pieces) if (p.pass === 0 && p.idx.length) P.queue.push(p);
+    if (!P.raf && P.queue.length) P.raf = requestAnimationFrame(() => { P.raf = 0; if (this.preview === P) this.previewFlush(P); });
+  }
+  previewFlush(P) {
+    const q = P.queue; P.queue = [];
+    let nv = 0, ni = 0;
+    for (const p of q) { nv += p.pos.length / 3; ni += p.idx.length; }
+    if (!ni) return;
+    const pos = new Float32Array(nv * 3), nrm = new Float32Array(nv * 3), col = new Float32Array(nv * 3), idx = new Uint32Array(ni);
+    const c = new THREE.Color();
+    let v = 0, k = 0;
+    for (const p of q) {
+      pos.set(p.pos, v * 3); nrm.set(p.nrm, v * 3);
+      c.setRGB(p.color[0], p.color[1], p.color[2], THREE.SRGBColorSpace);
+      const n = p.pos.length / 3;
+      for (let i = 0; i < n; i++) { col[(v + i) * 3] = c.r; col[(v + i) * 3 + 1] = c.g; col[(v + i) * 3 + 2] = c.b; }
+      for (let i = 0; i < p.idx.length; i++) idx[k + i] = v + p.idx[i];
+      v += n; k += p.idx.length;
+    }
+    const geo = new THREE.BufferGeometry();
+    const drop = function () { this.array = null; };   // the card holds it from here on
+    for (const [name, a] of [['position', pos], ['normal', nrm], ['color', col]]) geo.setAttribute(name, new THREE.BufferAttribute(a, 3).onUpload(drop));
+    geo.setIndex(new THREE.BufferAttribute(idx, 1).onUpload(drop));
+    geo.computeBoundingBox(); geo.computeBoundingSphere();
+    const mesh = new THREE.Mesh(geo, P.mat);
+    mesh.matrixAutoUpdate = false;
+    P.group.add(mesh);
+    this.previewCount = (this.previewCount || 0) + 1;
+    P.box.union(geo.boundingBox);
+    const size = P.box.getSize(new THREE.Vector3()).length();
+    if (!P.moved && (!P.fitted || size > P.fitted * 1.5)) { P.fitted = size; this.box.copy(P.box); this.view('iso'); }
+    else this.render();
+  }
+  previewEnd() {
+    const P = this.preview;
+    if (!P) return;
+    this.preview = null; this.previewCount = 0;
+    if (P.raf) cancelAnimationFrame(P.raf);
+    this.controls.removeEventListener('start', P.onMove);
+    for (const m of P.group.children) m.geometry.dispose();
+    P.mat.dispose();
+    P.group.removeFromParent();
+  }
+
+  /** The edge lines of a model's batches, one batch at a time between frames (0.10 PERF.8). Stops when the layer was replaced or removed. */
+  async fillEdges(L) {
+    const jobs = L.edgeJobs || [];
+    L.edgeJobs = null;
+    if (!jobs.length) return;
+    const yieldFn = () => new Promise((r) => (typeof requestAnimationFrame === 'function' ? setTimeout(r, 0) : r()));
+    const alive = () => this.layers.get(L.mi) === L;
+    L.edgesReady = false;
+    for (const { lines, b } of jobs) {
+      await yieldFn();
+      if (!alive()) return;
+      const ed = await batchEdgesAsync(b, 30, { yieldFn, alive });
+      if (!ed || !alive()) return;
+      lines.geometry.setAttribute('position', new THREE.BufferAttribute(ed.positions, 3));
+      lines.geometry.computeBoundingSphere();
+      lines.userData.edges = ed;
+    }
+    L.edgesReady = true;
+    this.applyVisibility(false);
+    this.render();
+    this.onEdgesReady?.(L);
+  }
+
+  /**
+   * 0.10 PERF.37: a bounding-volume tree (three-mesh-bvh, indirect: the index buffer is not reordered, so faceIndex and triIds stay as they are) per
+   * batch, built one batch at a time between frames after the model is shown. hitAt then walks the tree instead of every triangle (47 to 133 ms at
+   * 683k triangles, 180 to 508 ms at 2.26 M, on every hover). A batch with no tree yet (or whose index just changed) is raycast as before.
+   */
+  async prepareHits(L) {
+    let B;
+    try { B = this._bvh || (this._bvh = await import('three-mesh-bvh')); } catch (e) { return; }   // not mapped (a host page without it): the plain raycast stays
+    const yieldFn = () => new Promise((r) => setTimeout(r, 0));
+    for (const m of L.meshes) {
+      await yieldFn();
+      if (this.layers.get(L.mi) !== L) return;
+      this.treeFor(m, B);
+    }
+  }
+  treeFor(m, B = this._bvh) {
+    if (!B || m.geometry.boundsTree) return;
+    try { m.geometry.boundsTree = new B.MeshBVH(m.geometry, { indirect: true, maxLeafSize: 12 }); m.raycast = B.acceleratedRaycast; } catch (e) { /* the plain raycast */ }
   }
 
   /** Take one model out of the scene. */
@@ -516,7 +632,12 @@ export class Viewer3D {
       const b = m.userData.batch;
       const idx = m.geometry.index.array;
       const nSolid = m.userData.nSolid ?? idx.length / 3;
-      const sel = stencilIndex(idx, nSolid, m.userData.triIds, b ? b.openIds : new Set());
+      // 0.10 PERF.37: the closed elements' triangles of a batch depend only on its index, its solid count, its element ids and the open set: kept
+      // until one of them changes, so moving a section plane (updateCaps on every step) does not walk every triangle again
+      const open = b ? b.openIds : null, c = m.userData.stencil;
+      let sel;
+      if (c && c.idx === idx && c.nSolid === nSolid && c.triIds === m.userData.triIds && c.open === open) sel = c.sel;
+      else { sel = stencilIndex(idx, nSolid, m.userData.triIds, open || new Set()); m.userData.stencil = { idx, nSolid, triIds: m.userData.triIds, open, sel }; }
       if (!sel.length) continue;
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', m.geometry.getAttribute('position'));
@@ -848,7 +969,7 @@ export class Viewer3D {
     for (const m of this.meshes) {
       const r = batchIndex(m.userData.batch, this.vis);
       const geo = m.geometry;
-      if (geo.index.array !== r.index) geo.setIndex(new THREE.BufferAttribute(r.index, 1));
+      if (geo.index.array !== r.index) { geo.setIndex(new THREE.BufferAttribute(r.index, 1)); if (geo.boundsTree) { geo.boundsTree = null; m.raycast = THREE.Mesh.prototype.raycast; m.userData.treeStale = true; } }   // the tree is of the old index: rebuilt below
       geo.clearGroups();
       geo.addGroup(0, r.nSolid * 3, 0);
       if (r.nGhost) geo.addGroup(r.nSolid * 3, r.nGhost * 3, 1);
@@ -863,6 +984,7 @@ export class Viewer3D {
       geo.addGroup(0, r.nSolid * 2, 0);
       if (r.nGhost) geo.addGroup(r.nSolid * 2, r.nGhost * 2, 1);
     }
+    if (this._bvh && this.meshes.some((m) => m.userData.treeStale)) setTimeout(() => { for (const m of this.meshes) if (m.userData.treeStale) { m.userData.treeStale = false; this.treeFor(m); } }, 0);
     if (this.selection.size) this.select([...this.selection].filter((k) => this.vis.state(k) === SOLID));
     else if (render) this.render();
   }
@@ -1142,6 +1264,37 @@ export class Viewer3D {
       pts.renderOrder = 32; g.add(pts);
     }
     this.measureGroup = g;
+    this.scene.add(g);
+    this.render();
+  }
+
+  /**
+   * Named overlays other tools keep in the scene (0.10 bk-tools-b-10: the work plane, reference planes, model lines), in world
+   * points. o = { lines: [[a, b] …], dashed: [[a, b] …], faces: [Float32Array of world triangles …], color: '#rrggbb',
+   * opacity (of the faces), onTop (drawn over the model) } or null to remove it. They are not part of a model: a reload keeps them.
+   */
+  setOverlay(name, o) {
+    this.overlays = this.overlays || new Map();
+    const old = this.overlays.get(name);
+    if (old) { old.traverse((x) => { x.geometry?.dispose(); x.material?.dispose(); }); old.removeFromParent(); this.overlays.delete(name); }
+    if (!o) { this.render(); return; }
+    const g = new THREE.Group(), col = new THREE.Color(o.color || this.colors.pick), top = !!o.onTop;
+    for (const f of o.faces || []) {
+      const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(f, 3));
+      const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: o.opacity ?? 0.18, side: THREE.DoubleSide, depthWrite: false, depthTest: !top }));
+      m.renderOrder = 20; g.add(m);
+    }
+    const seg = (list, dashed) => {
+      if (!list?.length) return;
+      const geo = new THREE.BufferGeometry().setFromPoints(list.flat().map((p) => new THREE.Vector3(...p)));
+      const mat = dashed ? new THREE.LineDashedMaterial({ color: col, dashSize: o.dash || 0.25, gapSize: o.gap || 0.15, depthTest: !top }) : new THREE.LineBasicMaterial({ color: col, depthTest: !top });
+      const ls = new THREE.LineSegments(geo, mat);
+      if (dashed) ls.computeLineDistances();
+      ls.renderOrder = 21; g.add(ls);
+    };
+    seg(o.lines, false); seg(o.dashed, true);
+    g.userData.overlay = name; g.userData.counts = { lines: o.lines?.length || 0, dashed: o.dashed?.length || 0, faces: o.faces?.length || 0 };
+    this.overlays.set(name, g);
     this.scene.add(g);
     this.render();
   }

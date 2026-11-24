@@ -21,6 +21,28 @@ export function referencePoint(ref, walls, level = null) {
   const p=g.at(g.L * ref.station, off);
   return p.every(Number.isFinite) ? p : null;
 }
+/**
+ * 0.10.1 (support #1509): a dimension between two parallel straight walls measures their spacing, whatever Direction is set.
+ * Horizontal between two walls that run left to right (or Vertical between two that run up) measured ALONG the walls: a
+ * leftover of where the clicks landed, which no typed value could change. Then the direction turns to the one square to the
+ * walls; with Aligned the second point drops square from the first when that foot lies on the wall. → { refs, axis }
+ */
+export function squareDimension(refs, axis, walls) {
+  const same = { refs, axis };
+  const [w0, w1] = refs.map(r => walls.find(w => w.guid === r?.wall));
+  if (!w0 || !w1 || w0 === w1 || w0.bulge || w1.bulge) return same;
+  const dir = w => { const d = [w.b[0]-w.a[0], w.b[1]-w.a[1]], l = Math.hypot(d[0], d[1]); return l > 0.001 ? [d[0]/l, d[1]/l, l] : null; };
+  const u = dir(w0), v = dir(w1);
+  if (!u || !v || Math.abs(u[0]*v[1]-u[1]*v[0]) > 0.02) return same;
+  let ax = axis;
+  if (axis === 'x' && Math.abs(u[1]) < 0.05) ax = 'y';          // walls run along X: their spacing is up the page
+  else if (axis === 'y' && Math.abs(u[0]) < 0.05) ax = 'x';
+  if (ax !== 'aligned') return ax === axis ? same : { refs, axis: ax };
+  const p = referencePoint(refs[0], [w0]);
+  if (!p) return same;
+  const station = ((p[0]-w1.a[0])*v[0] + (p[1]-w1.a[1])*v[1]) / v[2];
+  return station >= 0 && station <= 1 ? { refs: [refs[0], { ...refs[1], station }], axis: ax } : same;
+}
 export function resolveDimension(d, walls) {
   // A caller may pass a previously resolved row: never retain its cached value/points.
   const {a:oldA,b:oldB,witnesses,value,off,...base}=d;
@@ -86,7 +108,9 @@ export function syncWallDimensions(w) {
     w.upsertPset(d.id,DIMENSION_PSET,[['Geometry','IFCTEXT',signature],['Status','IFCLABEL',r.status]]);
   }
 }
-const operation = fn => ed => new ModelWriter(ed.W,ed.api,ed.mid).run(w=>{ const result=fn(w);syncWallDimensions(w);return result; });
+// 0.9 FX.71: the GlobalIds a run hands out are handed out again, in order, when Redo runs the op again (as model-ops.js op() does), so a
+// redone dimension keeps its id. Before, each run drew a fresh GlobalId and Redo made the dimension under a new one.
+const operation = fn => { const seq=[]; return ed => { const w0=new ModelWriter(ed.W,ed.api,ed.mid); let n=0; const fresh=w0.guid.bind(w0); w0.guid=()=>{ if(n<seq.length) return seq[n++]; const g=fresh(); seq.push(g); n++; return g; }; return w0.run(w=>{ const result=fn(w);syncWallDimensions(w);return result; }); }; };
 function saveInto(w, input) {
   const spec=structuredClone(input); let guid=spec.guid || null;
   checkRecordVersion(spec,'dimension');
@@ -109,6 +133,8 @@ function saveInto(w, input) {
   return {id,ids:[id],guid,made:new Map([[guid,id]])};
 }
 export function saveWallDimension(input) { return operation(w=>saveInto(w,input)); }
+/** 0.9 D8.12-A: the same inside another op (view-copies.js copies a view's dimensions onto its copy). */
+export const saveWallDimensionIn = (w, input) => saveInto(w, input);
 /** 0.8 EG.20: many dimensions in ONE undo step (the auto-dimension command). Any refused one refuses all. */
 export function saveWallDimensions(inputs) {
   return operation(w=>{

@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+import { blockIcon } from './app-workspace-icons.js';
 /**
  * app-workspace-extras.js — three parts of the workspace layout engine (assets/js/app-workspace.js) asked for by Discord, 2026-10-24
  * (0.7 part 9, WS.20–WS.22; map docs/apps/app-workspace.md): the parts of the "Toolbox and info box" way of working that the engine
@@ -20,6 +21,7 @@
  * E = the engine's helpers: { A (adapter), app, T, el, btn, can, tool, runTool, explain, say, soon, state, stage }.
  */
 export const MINE_SLOTS = 8;
+export const MINE_DEFAULT = 6;   // FX.308: the tools a new Toolbox starts with
 export const PET_IDS = ['modify.move', 'edit.move', 'modify.copy', 'modify.rotate', 'modify.mirror', 'modify.offset', 'modify.stretch', 'modify.scale',
   'modify.array', 'edit.duplicate', 'edit.copy', 'edit.cut', 'edit.delete'];
 const PET_MAX = 8;
@@ -57,7 +59,11 @@ function labelOf(c) {
 export function myTools(E) {
   const KEY = 'cc-ws-mytools:' + E.app;
   const read = () => { try { const v = JSON.parse(localStorage.getItem(KEY) || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; } };
-  const slots = () => { const v = read(); return Array.from({ length: MINE_SLOTS }, (_, i) => (typeof v[i] === 'string' && /^(tbx|cmd):[\w.:-]{1,80}$/.test(v[i]) ? v[i] : null)); };
+  /** 0.11 FX.308 (rule 62: lab / data-cc-ws-edit only, E.seed()): a person who has not touched My tools yet (no stored list) gets the first built tools of the toolbox
+   *  instead of eight empty slots. Not stored until they change something, so a later change of the toolbox still shows. */
+  const seeded = () => { if (!(E.seed && E.seed())) return null; try { if (localStorage.getItem(KEY) !== null) return null; } catch (e) { return null; }
+    const out = []; for (const g of E.A.toolbox ? E.A.toolbox() : []) for (const id of g.tools) { if (out.length >= MINE_DEFAULT) break; const t = E.A.tool(id, 'toolbox'); if (t.built !== false) out.push('tbx:' + id); } return out; };
+  const slots = () => { const v = seeded() || read(); return Array.from({ length: MINE_SLOTS }, (_, i) => (typeof v[i] === 'string' && /^(tbx|cmd):[\w.:-]{1,80}$/.test(v[i]) ? v[i] : null)); };
   const write = (v) => { try { localStorage.setItem(KEY, JSON.stringify(v)); } catch (e) { E.say(E.T('shell.ws.mine.nostore'), true); } E.redraw(); };
   const toolboxIds = () => new Set((E.A.toolbox ? E.A.toolbox() : []).flatMap((g) => g.tools));
   /** What a slot holds: {kind, id, label, icon, built} or null. */
@@ -67,15 +73,15 @@ export function myTools(E) {
     if (kind === 'tbx') { if (!toolboxIds().has(id)) return null; const t = E.A.tool(id, 'toolbox'); return t.built === false ? null : { kind, id, label: t.label, icon: t.icon, built: true }; }
     const t = regTool(id); return t.built ? { kind, id, ...t } : null;
   }
-  const icon = (ic) => (typeof ic === 'string' ? E.el('i', { className: 'bi ' + ic, 'aria-hidden': 'true' }) : ic ? ic.cloneNode(true) : E.el('i', { className: 'bi bi-square', 'aria-hidden': 'true' }));
+  const icon = (ic, id = '', label = '') => blockIcon({ id, label, bi: typeof ic === 'string' ? ic : '', own: typeof ic === 'string' ? null : ic, block: 'mine' });   // 0.10 UI.14
   const sig = () => JSON.stringify(slots().map((r) => (entry(r) ? r : null)));
   /** The group, drawn with the toolbox (o.collapse: a <details> like the others). */
   function group(o, shut) {
     const buttons = slots().map((ref, i) => {
       const x = entry(ref);
       if (!x) return E.el('button', { type: 'button', className: 'tbx-tool tbx-empty', 'data-tbx-mine': i, 'data-mine-empty': '', title: E.T('shell.ws.mine.add.hint') },
-        E.el('i', { className: 'bi bi-plus-square-dotted', 'aria-hidden': 'true' }), E.el('span', {}, E.T('shell.ws.mine.empty')));
-      return E.el('button', { type: 'button', className: 'tbx-tool', 'data-tbx-mine': i, 'data-mine-ref': ref, 'aria-pressed': 'false', draggable: 'true', title: x.label }, icon(x.icon), E.el('span', {}, x.label));
+        blockIcon({ bi: 'bi-plus-square-dotted', block: 'mine' }), E.el('span', {}, E.T('shell.ws.mine.empty')));
+      return E.el('button', { type: 'button', className: 'tbx-tool', 'data-tbx-mine': i, 'data-mine-ref': ref, 'aria-pressed': 'false', draggable: 'true', title: x.label }, icon(x.icon, x.id, x.label), E.el('span', {}, x.label));
     });
     const body = E.el('div', { className: 'tbx-tools tbx-mine' }, buttons);
     const label = E.T('shell.ws.mine');
@@ -121,7 +127,7 @@ export function myTools(E) {
     const render = () => {
       const q = query.value.trim().toLowerCase();
       list.replaceChildren(...items.filter((it) => !q || it.x.label.toLowerCase().includes(q) || it.group.toLowerCase().includes(q)).slice(0, 200).map((it) =>
-        E.el('div', { role: 'listitem' }, E.el('button', { type: 'button', className: 'ws-mine-item', 'data-mine-pick': it.ref }, icon(it.x.icon), E.el('span', {}, it.x.label), E.el('small', {}, it.group)))));
+        E.el('div', { role: 'listitem' }, E.el('button', { type: 'button', className: 'ws-mine-item', 'data-mine-pick': it.ref }, icon(it.x.icon, it.x.id, it.x.label), E.el('span', {}, it.x.label), E.el('small', {}, it.group)))));
     };
     dlg.addEventListener('click', (e) => {
       const b = e.target.closest('button'); if (!b) return;
@@ -178,7 +184,7 @@ export function myTools(E) {
       e.preventDefault(); put(Number(b.dataset.tbxMine), ref); return true;
     },
   };
-  return { group, sig, refresh, on, closeMenu, slots, add, put };
+  return { group, sig, refresh, on, closeMenu, slots, add, put, openMenu };
 }
 
 // =========================================================== pet palette ===========================================================
@@ -195,10 +201,10 @@ export function petPalette(E) {
   function draw(list) {
     const s = JSON.stringify(list); if (s === sig) return; sig = s;
     box.replaceChildren(...list.map((id) => {
-      const t = regTool(id), ic = E.el('i', { className: 'bi ' + t.icon, 'aria-hidden': 'true' });
+      const t = regTool(id), ic = blockIcon({ id, label: t.label, bi: t.icon, block: 'pet' });
       return E.el('button', { type: 'button', className: 'ws-pet-tool', 'data-ws-pet': id, 'aria-label': t.label, title: t.label }, ic);
-    }), E.A.showProperties ? E.el('button', { type: 'button', className: 'ws-pet-tool', 'data-ws-props': '', 'aria-label': E.T('shell.ws.props'), title: E.T('shell.ws.props') }, E.el('i', { className: 'bi bi-card-list', 'aria-hidden': 'true' })) : null,
-    E.el('button', { type: 'button', className: 'ws-pet-tool ws-pet-close', 'data-ws-pet-close': '', 'aria-label': E.T('shell.ws.pet.close'), title: E.T('shell.ws.pet.close') }, E.el('i', { className: 'bi bi-x', 'aria-hidden': 'true' })));
+    }), E.A.showProperties ? E.el('button', { type: 'button', className: 'ws-pet-tool', 'data-ws-props': '', 'aria-label': E.T('shell.ws.props'), title: E.T('shell.ws.props') }, blockIcon({ bi: 'bi-card-list', block: 'pet' })) : null,
+    E.el('button', { type: 'button', className: 'ws-pet-tool ws-pet-close', 'data-ws-pet-close': '', 'aria-label': E.T('shell.ws.pet.close'), title: E.T('shell.ws.pet.close') }, blockIcon({ bi: 'bi-x', block: 'pet' })));
   }
   function hide() { at = null; box.hidden = true; }
   function refresh(s) {
@@ -231,11 +237,13 @@ export function petPalette(E) {
 }
 
 // =========================================================== info box: the picked element's fields ===========================================================
-export function infoFields(E) {
+export function infoFields(E, opts = {}) {
+  // opts.scan: read this many controls of the Properties pane (not the adapter's few) · opts.pick(list) → [{label, control, group}] (Attributes: style controls in groups)
   const wrap = E.el('span', { className: 'tbx-fields' });
   const twins = new Map();   // control → its twin
   let ctrls = [];
   const fields = (s) => {
+    if (opts.scan) { const p = E.A.palettes?.properties?.body?.(); return p?.isConnected ? fieldsIn(p, opts.scan) : []; }
     if (E.A.fields) return E.A.fields(s) || [];
     const p = E.A.palettes?.properties?.body?.();
     return p?.isConnected ? fieldsIn(p) : [];
@@ -272,17 +280,57 @@ export function infoFields(E) {
   }
   /** Fills `body` (the info box's selection slot) with the fields, or empties them; returns how many are shown. */
   function render(body, s, before) {
-    const list = (s.selection?.length && s.document && !s.other ? fields(s) : []).filter((f) => f?.control?.isConnected).slice(0, FIELDS_MAX);
-    if (!list.length) { wrap.remove(); return 0; }
-    const same = list.length === ctrls.length && list.every((f, i) => f.control === ctrls[i]);
+    let list = (s.selection?.length && s.document && !s.other ? fields(s) : []).filter((f) => f?.control?.isConnected);
+    list = (opts.pick ? opts.pick(list) : list).slice(0, opts.pick ? 40 : FIELDS_MAX);
+    if (!list.length) { wrap.remove(); ctrls = []; wrap.dataset.sig = ''; return 0; }
+    const sig = list.map((f) => f.group || '').join();
+    const same = list.length === ctrls.length && list.every((f, i) => f.control === ctrls[i]) && wrap.dataset.sig === sig;
     if (!same) {
-      ctrls = list.map((f) => f.control);
+      ctrls = list.map((f) => f.control); wrap.dataset.sig = sig;
       for (const k of [...twins.keys()]) if (!ctrls.includes(k)) twins.delete(k);
-      wrap.replaceChildren(...list.map((f) => { if (!twins.has(f.control)) twins.set(f.control, twin(f)); return twins.get(f.control); }));
+      const kids = []; let group = null;
+      for (const f of list) {
+        if (!twins.has(f.control)) twins.set(f.control, twin(f));
+        if (f.group && f.group !== group) { group = f.group; kids.push(E.el('div', { className: 'tbx-fields-head' }, f.groupLabel || f.group)); }
+        kids.push(twins.get(f.control));
+      }
+      wrap.replaceChildren(...kids);
     }
     for (const c of ctrls) sync(c, twins.get(c).querySelector('select, input'));
     if (wrap.parentNode !== body) body.insertBefore(wrap, before || null);
     return list.length;
   }
   return { render, clear: () => { wrap.remove(); twins.clear(); ctrls = []; } };
+}
+
+
+/**
+ * Duncan's icon set (owner 2026-11-05: "the layout icons are ugly … professionally better"). The apps draw their own tool icons on their own
+ * grids and weights, so a bar mixes a pen nib, an egg and a one-off arc. A layout whose tool block says `icons: "set"` shows Bootstrap Icons (one
+ * family, one grid, one weight) for every tool this table knows, and keeps the app's own drawing for the rest. First matching rule wins;
+ * a rule tests the command id's last part (after "." or ":"), lower-case, then the label.
+ */
+const SET = [
+  [/^(select|modify|pick|cursor)$/, 'bi-cursor'], [/^line$/, 'bi-slash-lg'], [/^dimlinear$/, 'bi-rulers'],
+  [/^(pline|polyline|plinee?|pen|path)$/, 'bi-bezier2'], [/^(arc|arcc|curve)$/, 'bi-bezier'], [/^(circle|ellipse)$/, 'bi-circle'],
+  [/^(rect|rectang|rectangle|cloudrect)$/, 'bi-square'], [/^polygon$/, 'bi-hexagon'], [/^(hatch|fill)$/, 'bi-border-style'],
+  [/^(move|pan)$/, 'bi-arrows-move'], [/^(copy|duplicate)$/, 'bi-copy'], [/^paste$/, 'bi-clipboard-plus'], [/^cut$/, 'bi-scissors'],
+  [/^(rotate)$/, 'bi-arrow-repeat'], [/^(scale|scale-by)$/, 'bi-aspect-ratio'], [/^mirror$/, 'bi-symmetry-vertical'], [/^offset$/, 'bi-distribute-horizontal'],
+  [/^(trim)$/, 'bi-scissors'], [/^extend$/, 'bi-arrows-expand'], [/^(fillet|chamfer)$/, 'bi-bounding-box-circles'], [/^explode$/, 'bi-arrows-angle-expand'],
+  [/^(erase|delete|deduct)$/, 'bi-eraser'], [/^stretch$/, 'bi-arrows-expand'], [/^(align)$/, 'bi-align-start'], [/^(array|cpattern|lpattern)$/, 'bi-grid-3x3'],
+  [/^(undo)$/, 'bi-arrow-counterclockwise'], [/^(redo)$/, 'bi-arrow-clockwise'], [/^new$/, 'bi-file-earmark-plus'], [/^open$/, 'bi-folder2-open'],
+  [/^save$/, 'bi-floppy'], [/^saveas$/, 'bi-download'], [/^(plot|print)$/, 'bi-printer'], [/^(import|import-sketch)$/, 'bi-box-arrow-in-down'],
+  [/^(text|mtext|text3d|note)$/, 'bi-type'], [/^(mleader|leader|callout)$/, 'bi-chat-square-text'], [/^(dim|dimaligned|dimangular|dimradius|dimdiameter|linear|angle|measure|tape|protractor)$/, 'bi-rulers'],
+  [/^(area|boundary)$/, 'bi-bounding-box'], [/^grid$/, 'bi-grid-3x3'], [/^(section|sections|free-section)$/, 'bi-layout-split'],
+  [/^wall$/, 'bi-bricks'], [/^door$/, 'bi-door-closed'], [/^window$/, 'bi-window'], [/^(floor|slab|pad)$/, 'bi-layers-half'], [/^ceiling$/, 'bi-border-top'],
+  [/^(roof|dormer)$/, 'bi-house'], [/^(stair|ramp)$/, 'bi-bar-chart-steps'], [/^(column|framing|foundation)$/, 'bi-box'], [/^(room)$/, 'bi-door-open'],
+  [/^(extents|fit|fit-page|fit-width)$/, 'bi-arrows-fullscreen'], [/^zoom$/, 'bi-zoom-in'], [/^previous$/, 'bi-skip-backward'], [/^(orbit|view3d|3d)$/, 'bi-badge-3d'], [/^(highlight|pen)$/, 'bi-highlighter'],
+  [/^(count|autocount|cad-count|check)$/, 'bi-list-check'], [/^(paint)$/, 'bi-paint-bucket'], [/^(cloud)$/, 'bi-cloud'], [/^(stamp)$/, 'bi-bookmark'],
+  [/^(library|content)$/, 'bi-collection'], [/^(component|group)$/, 'bi-boxes'], [/^make$/, 'bi-box-seam'], [/^insert$/, 'bi-box-arrow-in-down'], [/^layout$/, 'bi-file-earmark-ruled'], [/^mview$/, 'bi-window-split'], [/^(extrude|push|follow)$/, 'bi-box-arrow-up'],
+  [/^(compare)$/, 'bi-intersect'], [/^(calibrate)$/, 'bi-rulers'], [/^(edit)$/, 'bi-pencil'], [/^(close|back)$/, 'bi-x-lg'],
+];
+export function iconFor(id, label = '') {
+  const key = String(id || '').split(/[.:]/).pop().toLowerCase();
+  for (const [re, cls] of SET) if (cls && (re.test(key) || re.test(String(label).toLowerCase().replace(/\s+/g, '')))) return cls;
+  return null;
 }

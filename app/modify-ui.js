@@ -13,6 +13,7 @@
  */
 import { ModelWriter } from './model-write.js';
 import { movables, alignMoves, distributeMoves, moveElements } from './model-modify.js';
+import { withShapeCopies } from './wall-shape.js';
 import { fmtLen, parseTyped } from './model-units.js';
 
 export function mountModify(modelUi) {
@@ -34,7 +35,7 @@ export function mountModify(modelUi) {
     if (!keys.length) return [];
     const w = new ModelWriter(ed.W, ed.api, ed.mid), order = new Map(keys.map((k, i) => [k, i]));
     const mine = [];
-    for (const e of movables(w)) { const id = w.byGuid(e.guid); if (id != null && order.has(kb + id)) mine.push({ ...e, at: order.get(kb + id) }); }
+    for (const e of movables(w)) { const id = w.byGuid(e.guid), hit = (e.ids || [id]).find((i) => i != null && order.has(kb + i)); if (hit != null) mine.push({ ...e, at: order.get(kb + hit) }); }
     return mine.sort((a, b) => a.at - b.at);
   }
   const snap = (p, e) => A.snapAt(p, e).p;
@@ -42,7 +43,7 @@ export function mountModify(modelUi) {
 
   function run(moves, copy, verb) {
     if (!moves.length) { A.host.status(t('model.move.nothing'), true); return false; }
-    A.commit(moveElements(moves, { copy }), { label: label(moves.length), verb: t(verb) });
+    A.commit(copy ? withShapeCopies(moveElements(moves, { copy }), moves) : moveElements(moves, { copy }), { label: label(moves.length), verb: t(verb) });   // walls-shape-10 (WT.6): a copied wall keeps its shape and wall openings
     return true;
   }
   function moveBy(d) {

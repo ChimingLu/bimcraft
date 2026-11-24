@@ -32,7 +32,8 @@
  *   entry        "./main.js" — inside the folder (no "..", no URL)
  *   permissions  ["commands", "objects", …] — shown in Settings (JS add-ons have the page's access; reviewed + signed)
  *   description, author, homepage, lang ("./lang/"), help ("./help/help.js") — optional
- *   kind         "lang" = a language add-on: no entry, no code; only langFor (docs/guides/addons/language-files.md)
+ *   kind         "lang" = a language add-on: no entry, no code; only langFor (docs/guides/addons/language-files.md); "addon" = an ordinary
+ *                code add-on (same as leaving kind out); anything else is refused
  *   langFor      [{addon: "<id>", lang: "./pid/"}] — language files laid over ANOTHER add-on's strings (adds a language, fixes
  *                words): only keys that add-on's en.json has, with the same {fills}. Any add-on may carry it; kind "lang" must.
  *                An add-on's strings = its own lang/, then the published pack layer (ccLangPacks), then these (loadStrings).
@@ -122,7 +123,8 @@ export function checkManifest(raw, { app, apiVersion }) {
   if (typeof raw.license !== 'string' || !SPDX_RE.test(raw.license)) return bad('manifest', 'license');
   m.license = raw.license;
   // A language add-on (kind "lang", docs/guides/addons/language-files.md) carries no code: no entry, only lang files for others (langFor).
-  if (raw.kind !== undefined && raw.kind !== 'lang') return bad('manifest', 'kind');
+  // kind "addon" is the ordinary code add-on (the same as no kind; the directory's upload check accepts it, so the loader must too).
+  if (raw.kind !== undefined && raw.kind !== 'lang' && raw.kind !== 'addon') return bad('manifest', 'kind');
   if (raw.kind === 'lang') {
     if (raw.entry !== undefined) return bad('manifest', 'entry');
     m.kind = 'lang';
@@ -342,6 +344,7 @@ export class AddonLoader {
     this.importer = o.importer || ((u) => import(/* @vite-ignore */ u));
     this.fetchJson = o.fetchJson || (async (u) => { try { const r = await fetch(u, { cache: 'no-cache' }); return r.ok ? await r.json() : null; } catch { return null; } });
     this.locale = o.locale || (typeof window !== 'undefined' && window.ccShellT && window.ccShellT.locale && window.ccShellT.locale()) || 'en';
+    this.localeGiven = !!o.locale;   // FX.437: not given = follow the shell; loadStrings asks it again (see there)
     this.timeout = typeof o.timeout === 'number' ? o.timeout : ACTIVATE_TIMEOUT;
     this.entries = new Map();   // id → entry
     this.listeners = new Set();
@@ -378,6 +381,13 @@ export class AddonLoader {
     if (this.started) return this.list();
     this.started = true;
     await this.discover();
+    // PERF.52: fetch every ready bundled add-on's entry module at once; activation below stays serial and in the same order
+    // (an import() of an already-requested URL resolves from the same module record, so nothing runs twice).
+    for (const e of this.entries.values()) {
+      if (e.state !== 'ready' || e.source !== 'bundled' || !e.manifest) continue;
+      const u = this.urlOf(e, e.manifest.entry);
+      if (u) { try { Promise.resolve(this.importer(u)).catch(() => {}); } catch { /* activate() reports it */ } }
+    }
     for (const e of this.entries.values()) if (e.state === 'ready') await this.activate(e);
     this.changed();
     this.mountSettings();
@@ -388,12 +398,13 @@ export class AddonLoader {
     const add = (e) => { if (!this.entries.has(e.id)) this.entries.set(e.id, e); };
     // Bundled / edition folder.
     const index = await this.fetchJson(this.base + 'index.json');
+    // Owner 2026-11-22: a lab build lists only the add-ons the account chose in the Library (app-addons-index.php marks it {chosen: true});
+    // those are the person's choice, so a manifest's default "off" does not apply to them. A switch-off of their own still does.
+    this.chosenIndex = !!(index && index.chosen === true);
     const names = index && Array.isArray(index.addons) ? index.addons.filter((n) => typeof n === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(n)) : [];
-    for (const dir of names) {
-      const root = this.base + dir + '/';
-      const raw = await this.fetchJson(root + 'addon.json');
-      add(this.entryFor(raw, { source: 'bundled', root, key: dir }));
-    }
+    // PERF.52: the manifests are read at once (13 serial round trips in CadCraft), then added in index order.
+    const raws = await Promise.all(names.map((dir) => this.fetchJson(this.base + dir + '/addon.json')));
+    names.forEach((dir, i) => add(this.entryFor(raws[i], { source: 'bundled', root: this.base + dir + '/', key: dir })));
     // Installed.
     let pkgs = [];
     try { pkgs = await this.packages.list(); } catch { pkgs = []; }
@@ -417,7 +428,7 @@ export class AddonLoader {
       const p = this.prefs();
       const off = p.off[id];
       if (off) { e.state = 'off'; e.reason = off === 'user' ? '' : off; }
-      else if (source === 'bundled' && r.manifest.default === 'off' && !p.on[id]) { e.state = 'off'; e.reason = ''; e.defaultOff = true; }
+      else if (source === 'bundled' && r.manifest.default === 'off' && !p.on[id] && !this.chosenIndex) { e.state = 'off'; e.reason = ''; e.defaultOff = true; }
     }
     return e;
   }
@@ -439,6 +450,9 @@ export class AddonLoader {
    *      add-on's en.json has, with the same {fills}
    */
   async loadStrings(e) {
+    // FX.437: an app's own loader is made before the shell's deferred script defines ccShellT, so the constructor saw no locale and every
+    // add-on of CadCraft and BimCraft stayed English. Ask the shell again now; a locale given to the loader still wins.
+    if (!this.localeGiven && typeof window !== 'undefined' && window.ccShellT && window.ccShellT.locale) { const l = window.ccShellT.locale(); if (l) this.locale = l; }
     const want = [...new Set([this.locale, this.locale.split('-')[0], 'en'])].reverse();
     const out = {}, en = {};
     const take = (j, into, onlyKeys) => {
@@ -570,7 +584,23 @@ export class AddonLoader {
       ]).finally(() => clearTimeout(timer));
       if (typeof r === 'function') e.cleanups.push(r);
       if (e.manifest.help) {
-        try { const h = await this.importer(this.urlOf(e, e.manifest.help)); if (h && h.default) api.help ? api.help(h.default) : base.help(h.default); } catch { /* help is optional */ }
+        const helpApi = (d) => (api.help ? api.help(d) : base.help(d));
+        // The add-on's help in the page's language: help/help.<locale>.js beside help.js (bin/build-help.php --addon writes them,
+        // topics without a translation stay English), the exact locale first, then its language; else the English help.js.
+        let done = false;
+        if (this.locale && this.locale !== 'en' && this.locale !== 'en-XA' && /help\.js$/.test(e.manifest.help)) {
+          for (const l of [...new Set([this.locale, this.locale.split('-')[0]])]) {
+            if (l === 'en') continue;
+            try {
+              const u = this.urlOf(e, e.manifest.help.replace(/help\.js$/, 'help.' + l + '.js'));
+              const h = u ? await this.importer(u) : null;
+              if (h && h.default) { helpApi(h.default); done = true; break; }
+            } catch { /* not translated: the next, then English */ }
+          }
+        }
+        if (!done) {
+          try { const h = await this.importer(this.urlOf(e, e.manifest.help)); if (h && h.default) helpApi(h.default); } catch { /* help is optional */ }
+        }
       }
       e.state = 'active';
       e.reason = e.unsigned ? 'unsigned-dev' : '';
@@ -643,8 +673,11 @@ export class AddonLoader {
     const list = root.querySelector('[data-addons-list]');
     const render = () => {
       const rows = this.list();
-      root.hidden = !rows.length && !this.devMode;
+      // owner 2026-11-22: a lab build lists only what the account chose, so the section stays (empty) with its Library link
+      root.hidden = !rows.length && !this.devMode && !this.chosenIndex;
       list.replaceChildren(...rows.map((a) => this.row(a)));
+      const none = root.querySelector('[data-addons-none]');
+      if (none) none.hidden = rows.length > 0;
       const dev = root.querySelector('[data-addons-dev]');
       if (dev) dev.hidden = !this.devMode;
     };
@@ -676,7 +709,7 @@ export class AddonLoader {
       el('label', { class: 'shell-check', for: id }, box, ' ', el('strong', {}, a.name), ' ', el('span', { class: 'shell-addon-ver' }, a.version)),
       el('ul', { class: 'meta-items shell-addon-meta' },
         m.license ? el('li', {}, T('shell.addons.license', { license: m.license })) : null,
-        el('li', {}, T('shell.addons.source.' + a.source)),
+        el('li', {}, T('shell.addons.source.' + (this.chosenIndex && a.source === 'bundled' ? 'installed' : a.source))),   // chosen in the Library (owner 2026-11-22), not "comes with the app"
         perms.length ? el('li', {}, T('shell.addons.perms', { list: perms.join(', ') })) : null),
       m.description ? el('p', { class: 'shell-hint-text' }, m.description) : null,
       status ? el('p', { class: 'shell-addon-status', role: 'status' }, status) : null);
@@ -694,8 +727,11 @@ const shellMain = () => document.querySelector('body.app-shell > main');
 export function findToolbar() {
   const m = shellMain();
   if (!m) return null;
-  const direct = [...m.children].find((c) => c.getAttribute('role') === 'toolbar');
-  return direct || m.querySelector('[data-toolbar][role="toolbar"]') || null;
+  // 2026-11-09: never the panel manager's pin-tab strips (.shell-pintabs, role=toolbar too, appended to <main> once a panel is pinned or hidden): an add-on's
+  // button was built from a pin tab's class (grey fill, white border, icon touching the label: PartCraft's Print stage)
+  const isBar = (c) => c.getAttribute('role') === 'toolbar' && !c.classList.contains('shell-pintabs') && !c.closest('.shell-pintabs');
+  const direct = [...m.children].find(isBar);
+  return direct || [...m.querySelectorAll('[data-toolbar][role="toolbar"], [role="toolbar"]')].find((c) => isBar(c) && c.querySelector('[role="group"] button')) || null;
 }
 
 /** The side panel on one side (by shape: an <aside> whose class ends in -left / -right), wherever it is now (panels window). */
@@ -728,12 +764,19 @@ const writeJson = (k, v) => { try { window.localStorage.setItem(k, JSON.stringif
 const strList = (a) => (Array.isArray(a) ? a.filter((x) => typeof x === 'string' && x.length <= 90).slice(0, 200) : []);
 export const sectionPrefs = {
   appKey: (app) => SECTION_STORE + ':' + String(app || 'app'),
-  collapsed(app, k) { const c = readJson(this.appKey(app)).closed; return !!(c && typeof c === 'object' && c[k]); },
+  // A section the person has not touched follows the host's default: open, or folded when the host sets window.ccAddonSectionsClosed (SuperCad Studio).
+  collapsed(app, k) {
+    const p = readJson(this.appKey(app)), c = p.closed, o = p.opened;
+    if (c && typeof c === 'object' && c[k]) return true;
+    if (o && typeof o === 'object' && o[k]) return false;
+    return window.ccAddonSectionsClosed === true;
+  },
   setCollapsed(app, k, on) {
     const p = readJson(this.appKey(app));
     const c = p.closed && typeof p.closed === 'object' && !Array.isArray(p.closed) ? p.closed : {};
-    if (on) c[k] = 1; else delete c[k];
-    p.closed = c;
+    const o = p.opened && typeof p.opened === 'object' && !Array.isArray(p.opened) ? p.opened : {};
+    if (on) { c[k] = 1; delete o[k]; } else { delete c[k]; o[k] = 1; }
+    p.closed = c; p.opened = o;
     writeJson(this.appKey(app), p);
   },
   /** A rank for a section key: this app's order first, else the global order by add-on id; unknown = after every known one. */
@@ -829,6 +872,15 @@ function wireGrip(p, sec, grip, name, app) {
 
 const SAFE_ID = /^[a-z0-9][a-z0-9-]{0,40}$/;
 const iconClass = (icon) => (typeof icon === 'string' && /^bi-[a-z0-9-]{1,40}$/.test(icon) ? icon : 'bi-puzzle');
+/** 0.11 UI.14 (4): api.icons = the one icon family (window.ccIconSet, assets/js/app-workspace-icons.js). node(key|command id|label, {bi}) -> an element or null;
+ *  has(key); keys. An add-on's button asks for a drawing by key, command or label; with none (or the set not loaded) the button keeps its Bootstrap glyph, and the miss is
+ *  logged in window.ccIconMissing so the inventory sees it (the engine's Map when the set is loaded, else an array). A tool with no key or command asks by
+ *  '<addon>:<tool id>' (tools/icons/command-map.json can name it; the last part and the label still match the set's rules). Never the host's or another program's picture. */
+const setIcons = () => ({
+  get keys() { return (window.ccIconSet && window.ccIconSet.keys) || []; },
+  has: (k) => !!(window.ccIconSet && window.ccIconSet.has(k)),
+  node(q, o = {}) { const S = window.ccIconSet; if (!S) return null; const k = S.has(q) ? q : S.key(q, o.label || q); if (!k) { try { const M = window.ccIconMissing, m = { block: 'addon', id: String(q), label: o.label || '', addon: o.addon || '' }; if (M && typeof M.set === 'function') M.set('addon|' + m.addon + '|' + m.id, m); else (window.ccIconMissing = M || []).push(m); } catch { /* log only */ } return null; } return S.node(k); },
+});
 
 /** The shared API on top of the loader's base API. `track(fn)` registers a cleanup for when the add-on goes off. */
 export function sharedApi(base, addon, registry) {
@@ -841,7 +893,9 @@ export function sharedApi(base, addon, registry) {
       if (!tb) return null;
       const g0 = tb.querySelector(':scope > [role="group"]');
       const row0 = g0 && g0.querySelector('[class$="-tool-row"]');
-      const btn0 = tb.querySelector('button:not([hidden])');
+      // the model for the add-on's buttons is a core TOOL button of the toolbar's first group row (same classes, same icon-above-label layout), never a pin tab
+      const cand = [...tb.querySelectorAll('button:not([hidden])')].filter((b) => !b.hasAttribute('data-addon-tool') && !b.classList.contains('shell-pintab') && /\S/.test(b.className));
+      const btn0 = cand.find((b) => /(^|\s)[a-z]+-tool(\s|$)/.test(b.className) && b.querySelector('i, svg') && b.querySelector('span')) || cand.find((b) => /(^|\s)[a-z]+-tool(\s|$)/.test(b.className)) || cand[0] || null;   // a core TOOL button: icon + label, the toolbar's own tool class
       const makeBtn = (t) => {
         if (!SAFE_ID.test(String(t.id))) throw new Error('toolbarGroup: tool id');
         const b = document.createElement('button');
@@ -853,7 +907,8 @@ export function sharedApi(base, addon, registry) {
         const i = document.createElement('i');
         i.className = 'bi ' + iconClass(t.icon);
         i.setAttribute('aria-hidden', 'true');
-        b.append(i);
+        const drawn = t.draw !== false ? setIcons().node(t.key || t.command || key(t.id), { label: t.label, addon: addon.id }) : null;
+        if (drawn) { drawn.setAttribute('aria-hidden', 'true'); b.append(drawn); } else b.append(i);
         const span0 = btn0 && [...btn0.children].find((c) => c.tagName === 'SPAN');
         const span = document.createElement('span');
         if (span0) span.className = span0.className;
@@ -932,7 +987,9 @@ export function sharedApi(base, addon, registry) {
         if (save) sectionPrefs.setCollapsed(app, k, !open);
       };
       setOpen(!sectionPrefs.collapsed(app, k), false);
-      tog.addEventListener('click', () => setOpen(body.hidden, true));
+      // Owner 2026-11-22 (PRO-cad2): when the shell's fold owns this header (data-af on the h2, lock + caret on the right) it is the one fold; this
+      // button then only passes the click on to it (two folds on one header undid each other, and the add-on's own hidden body could stay shut).
+      tog.addEventListener('click', (ev) => { if (h.hasAttribute('data-af')) { if (body.hidden) setOpen(true, false); return; } setOpen(body.hidden, true); });
       sectionPlace(p, sec, app);
       wireGrip(p, sec, grip, name, app);
       if (typeof render === 'function') { try { render(body); } catch (err) { sec.remove(); refreshGrips(p); throw err; } }
@@ -1099,7 +1156,7 @@ export function sharedApi(base, addon, registry) {
       return e && e.source === 'addon' && e.addon === addon.id ? (reg.unregister(e.id), true) : false;
     },
   };
-  return { ...base, ui, files, problems, rules, model, renderEngines };
+  return { ...base, ui, files, problems, rules, model, renderEngines, icons: setIcons() };
 }
 
 /**
