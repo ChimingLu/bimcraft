@@ -65,6 +65,7 @@ import { energyTools } from './energy-agents.js';   // 0.8 EG.13 (energy_PART_2'
 import { carbonTools } from './carbon-agents.js';
 import { cost5dTools } from './cost5d-agents.js';
 import { pvTools } from './pv-agents.js';
+import { physTools } from './phys/phys-agents.js';   // sun, radiation, wind and outdoor comfort round the building
 import { simTools } from './sim-agents.js';   // 0.8 EG.48 / EG.49 (bim-sim_PART_2): people in the building, escape distances, room acoustics
 import { autodimTools } from './autodim-agents.js';   // 0.8 EG.20
 import { narrationTools } from './narration-agents.js';   // 0.8 EG.50
@@ -347,6 +348,7 @@ export function modelTools(env) {
     ...narrationTools(env),   // bim-model_PART_4: EG.50 narrated walkthroughs
     ...mepTools(env),   // mep_PART_2: pipe, duct, cable and lighting calculations (EG.1–EG.4)
     ...energyTools(env), ...carbonTools(env), ...cost5dTools(env), ...pvTools(env),   // energy_PART_2: EnergyPlus, carbon, 5D cost and solar tools (EG.13–EG.17)
+    ...physTools({ ...env, phys: () => (typeof window !== 'undefined' ? window.bimcraftPhys : null) }),
     ...simTools(env),   // bim-sim_PART_2: people_run, escape_check, acoustics_check (EG.48, EG.49)
     {
       name: 'element_set', group: 'edit', rollbackPreview: true, title: 'Set a name or property',

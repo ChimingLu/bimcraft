@@ -1,0 +1,9 @@
+{
+  "format": "bimcraft-phys-wind", "v": 1, "read": "2026-12-17",
+  "criteria": [
+    { "id": "nen8100", "kind": "bands", "speed": 5, "source": "NEN 8100:2006", "url": "https://www.simscale.com/blog/nen-8100-wind-comfort/",
+      "classes": [{ "id": "A", "below": 0.025 }, { "id": "B", "below": 0.05 }, { "id": "C", "below": 0.1 }, { "id": "D", "below": 0.2 }, { "id": "E" }], "danger": { "speed": 15, "share": 0.0005 } },
+    { "id": "lawson", "kind": "ladder", "share": 0.05, "source": "Lawson LDDC", "url": "https://www.simscale.com/blog/lawson-wind-comfort-criteria/",
+      "classes": [{ "id": "A", "speed": 2.5 }, { "id": "B", "speed": 4 }, { "id": "C", "speed": 6 }, { "id": "D", "speed": 8 }, { "id": "E" }], "danger": { "speed": 15, "share": 0.00022 } }
+  ]
+}

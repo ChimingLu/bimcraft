@@ -154,7 +154,7 @@ import { CLIP_KEY, placementClip, elementsClip, pasteMove, readClip, writeClip, 
   besideSpot, pickStorey, elementText, elementCsv } from './clipboard.js';
 import { boundsOf } from './ifc-vis.js';
 import { cleanVolume, FACE_AXES, MAX_CELLS, MAX_PLANES, MAX_TILT, planeFromPoint, boxGrips, dragDelta, dragBox } from './section-volume.js';
-import { inv4, placementMatrix } from './ifc-util.js';
+import { inv4, mul4, placementMatrix } from './ifc-util.js';
 import { ids as idsOfType } from './ifc-util.js';   // 0.7.1 → 0.8: IfcProject, for the accepted problems' property set
 import { distance, ifcDelta, fmtLength, fmtArea, axisSnap, orthoPoint } from './measure.js';
 import { readGeoref, fileToMap, siteLonLat, datumOf, dms, viewerToFile } from './ifc-geo.js';
@@ -196,6 +196,8 @@ import { mountAcoustics } from './acoustics-ui.js';   // 0.8 EG.49 room acoustic
 import { mountPeople } from './people-ui.js';   // 0.8 EG.48 people in the building (session bim-sim_PART_2)
 import { mountPhases, mountPhasePlan } from './phases-ui.js';   // 0.8 EG.59 renovation phases (session bim_PART_2)
 import { mountTags } from './tags-ui.js';   // 0.8 SU.915 tags into schedules + SU.889 documents from the model (session sx-tags)
+import { mountPhys } from './phys/phys-ui.js';   // the Environment tab: sun, radiation, wind, comfort
+import { affineOf } from './phys/scene.js';
 import { mountDaylight } from './daylight-bim-ui.js';     // 0.6 LC.20: average daylight factor per room (session bim-extra_PART_2)
 import { mountInterop } from './interop-view.js';   // 0.6 DF.12 (c): mapping files + round-trip report (session bim-interop)
 import * as paintLib from './paint-bim.js';   // 0.8 RENDER-NEXT: readPaint for the live textures
@@ -286,6 +288,7 @@ function init(root) {
   let mepCalcUi = null;    // 0.8 EG.1–EG.4 (mep_PART_2, mep-calc-ui.js): the Calculations tab
   let phasesUi = null;     // 0.8 EG.59 (bim_PART_2, phases-ui.js): existing / demolish / new, kept in the IFC
   let tagsUi = null;       // 0.8 SU.915 / SU.889 (sx-tags, tags-ui.js): Tags + Documents from the model, under Quantities
+  let physUi = null;       // the Environment tab (phys/phys-ui.js)
   let daylightUi = null;   // the Daylight tab (0.6 LC.20, daylight-bim-ui.js)
   let pc = null;           // point clouds (0.5 SG.1): cloud-ui.js, made on the first cloud
   let bimMaps = null;      // map layers on the ground (0.5 SG.3): maps-bim.js, made on first use
@@ -2558,6 +2561,7 @@ function init(root) {
     if (document.querySelector('[data-eg60-details]')?.open) window.bimcraftFurnish?.render();   // 0.8 EG.60: the rooms may have changed
     tagsUi?.changed();          // 0.8 SU.915 / SU.889 (sx-tags): tags and documents read again
     daylightUi?.changed();      // 0.6 LC.20: results made before the change say so
+    physUi?.changed();          // the Environment tab's results too
     renderAddonExports();
   }
   const fmtVal = (v) => v === null || v === undefined || v === '' ? t('prop.empty') : v === true ? t('prop.yes') : v === false ? t('prop.no') : typeof v === 'string' ? '"' + v + '"' : String(v);   // i18n-ignore: quotes round a text value
@@ -4477,6 +4481,7 @@ function init(root) {
     if (name === 'points') pointsUi?.render();
     if (name === 'assets') assetsUi?.render();
     if (name === 'daylight') daylightUi?.render();
+    if (name === 'phys') physUi?.render();
     if (name === 'calc') mepCalcUi?.redraw();
     if (name === 'energy') { mountEnergy?.(); energyUis?.ep?.show?.(); energyUis?.pv?.show?.(); }
   }
@@ -5455,6 +5460,23 @@ function init(root) {
     afterEdit: () => afterEdit(),   // 0.7 LC.20: typed U-values (energy-bim-ui.js) refresh the model like any edit
   });
   window.bimcraftDaylight = daylightUi;   // tests
+  // phys/phys-ui.js: the Environment tab — every visible model is in the study; the active one is the design
+  physUi = mountPhys({
+    pane: rPanel.querySelector('[data-phys]'), wrap: root.querySelector('[data-canvas-wrap]'), W: WebIFC,
+    editor: () => (mode === 'ifc' ? editor : null), viewer: () => viewer,
+    place: (p) => toWorld(toViewer(coordMatrix(), p)),
+    parts: () => {
+      const put = (m) => { const C = m.ifc.api.GetCoordinationMatrix(m.model.modelID), P = viewer.modelMatrix(m.mi); return affineOf((p) => { const v = toViewer(C, p); return [0, 1, 2].map((k) => P[k] * v[0] + P[4 + k] * v[1] + P[8 + k] * v[2] + P[12 + k]); }); };
+      const back = inv4(put(cur()));   // world → the active model's millimetres
+      return [cur(), ...models.filter((m) => m !== cur() && m.visible)].map((m) => ({ api: m.ifc.api, mid: m.model.modelID, M: m === cur() ? null : mul4(back, put(m)).map((x, i) => (i === 15 ? 1 : x / 1000)) }));
+    },
+    select: (keys) => { if (!viewer) return; viewer.select(keys.length ? keys : null); afterPick(); },
+    status: (text, isError) => status(text, isError),
+    download: (name, data, type) => download(name, data, type),
+    fileName: () => ifcName,
+    shown: () => !rPanel.querySelector('[data-rpane="phys"]')?.hidden,
+  });
+  window.bimcraftPhys = physUi;   // tests
   // 0.6 DF.12 (c): between two BIM programs (interop-view.js) — the section follows the Models section's own `hidden`
   if (ui.modelsSec) window.bimcraftInterop = mountInterop({
     after: ui.modelsSec, W: WebIFC, models: () => models, active: () => cur(),

@@ -1,0 +1,9 @@
+{
+  "format": "bimcraft-phys-rules", "v": 1, "read": "2026-12-17",
+  "sunlight": [
+    { "id": "tw-39-1", "height": 21, "hours": 1, "singleWidth": 10, "setback": 6, "setbackWidth": 20, "zones": ["residential", "commercial"],
+      "source": "建築技術規則建築設計施工編第39條之1及補充圖例", "url": "https://law.moj.gov.tw/LawClass/LawSingle.aspx?pcode=D0070115&flno=39-1" },
+    { "id": "taipei", "height": 21, "hours": 1, "singleWidth": 10, "setback": 6, "setbackWidth": 20, "zones": ["residential"],
+      "source": "臺北市建築物有效日照檢討辦法第4條及圖例（民國111年7月15日修正）", "url": "https://laws.gov.taipei/law/LawSearch/LawArticleContent/FL095354" }
+  ]
+}

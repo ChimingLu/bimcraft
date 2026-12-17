@@ -1022,6 +1022,7 @@ $__rvtPreview = $__rvtVer !== '' ? "/assets/vendor/$__rvtLib/$__rvtVer/rvt.js" :
       <button type="button" role="tab" id="bc-tab-points" class="bc-rtab" aria-selected="false" aria-controls="bc-pane-points" data-rtab="points" tabindex="-1"><?= Lang::e('fieldpts.tab') ?></button>
       <button type="button" role="tab" id="bc-tab-assets" class="bc-rtab" aria-selected="false" aria-controls="bc-pane-assets" data-rtab="assets" tabindex="-1"><?= Lang::e('assets.tab') ?></button>
       <button type="button" role="tab" id="bc-tab-daylight" class="bc-rtab" aria-selected="false" aria-controls="bc-pane-daylight" data-rtab="daylight" tabindex="-1"><?= Lang::e('day.tab') ?></button>
+      <button type="button" role="tab" id="bc-tab-phys" class="bc-rtab" aria-selected="false" aria-controls="bc-pane-phys" data-rtab="phys" tabindex="-1"><?= Lang::e('phys.tab') ?></button>
       <?php /* 0.8 EG.1–EG.4 (mep_PART_2): the Calculations tab, mep-calc-ui.js */ ?>
       <button type="button" role="tab" id="bc-tab-calc" class="bc-rtab" aria-selected="false" aria-controls="bc-pane-calc" data-rtab="calc" tabindex="-1"><?= Lang::e('mepc.tab') ?></button>
       <?php /* 0.8 EG.13–EG.17 (energy_PART_2's mount line 1, mounted by bim-sim_PART_2): one Energy tab holding the EnergyPlus, carbon, 5D cost and solar panels */ ?>
@@ -1062,6 +1063,10 @@ $__rvtPreview = $__rvtVer !== '' ? "/assets/vendor/$__rvtLib/$__rvtVer/rvt.js" :
     <section class="bc-sec" id="bc-pane-daylight" role="tabpanel" aria-labelledby="bc-tab-daylight" data-rpane="daylight" hidden>
       <h2 class="bc-h"><?= Lang::e('day.title') ?></h2>
       <div data-daylight><p class="bc-muted"><?= Lang::e('day.needs-ifc') ?></p></div>
+    </section>
+    <section class="bc-sec" id="bc-pane-phys" role="tabpanel" aria-labelledby="bc-tab-phys" data-rpane="phys" hidden>
+      <h2 class="bc-h"><?= Lang::e('phys.title') ?></h2>
+      <div data-phys><p class="bc-muted"><?= Lang::e('phys.needs-ifc') ?></p></div>
     </section>
     <section class="bc-sec" id="bc-pane-calc" role="tabpanel" aria-labelledby="bc-tab-calc" data-rpane="calc" hidden>
       <h2 class="bc-h"><?= Lang::e('mepc.title') ?></h2>
