@@ -377,6 +377,124 @@ x = await call('family_check', { key: 'fam-cupboard' });
 const put = x.v.rows.filter((q) => q.check === 'Placed in the model');
 ok(put.length === 6 && put.filter((q) => q.level === 'Level 2').length === 4 && put.some((q) => q.at.join() === '5000,5000' && q.rot === 270), 'the second look sees the level, the point and the turn of each', JSON.stringify(put));
 
+console.log('== what it is made of, in the IFC');
+{
+  const CC = await imp('carbon-calc.js'), PI = await imp('ifc-props.js'), PM = await imp('project-materials.js');
+  // a hollow case with a front opening (244 000 cm³), a slab on it (20 000) and a bar with a style only (16 000), by hand: 280 000 cm³ in all
+  const kase = ({ slab = 'material-concrete', body = 'Skin', inst = true, extra = {} } = {}) => ({ format: 'cadcraft-family', version: 1, key: 'fam-case', name: 'Case', kind: 'furniture', host: 'none', ifc: { class: 'IfcFurniture' },
+    params: [{ key: 'Width', kind: 'length', value: 1000 }, { key: 'Skin', kind: 'material', value: 'material-plywood', ...(inst ? { instance: true } : {}) }],
+    solids: [{ id: 'out', op: 'box', x0: 0, y0: 0, z0: 0, x1: 'Width', y1: 500, z1: 1000, style: 'wood', ...(body ? { material: body } : {}) }, { id: 'in', op: 'box', x0: 100, y0: -10, z0: 100, x1: 'Width - 100', y1: 400, z1: 900, style: 'wood' },
+      { id: 'slab', op: 'box', x0: 0, y0: 0, z0: 1000, x1: 'Width', y1: 500, z1: 1040, style: 'solid', ...(slab ? { material: slab } : {}) }, { id: 'bar', op: 'box', x0: 0, y0: -40, z0: 1000, x1: 'Width', y1: 0, z1: 1400, style: 'frame' }],
+    booleans: [{ id: 'case', op: 'difference', a: 'out', b: 'in' }], ...extra });
+  const E = await building('Materials'), st = E.levels[0].guid, bare = strip0(dec(E.ed.save()));
+  function strip0(s) { return s.split('\n').filter((q) => /^#\d+=/.test(q)).sort().join('\n'); }
+  const line = (b, id) => b.ed.api.GetLine(b.ed.mid, id, false), v = (q) => (q && typeof q === 'object' && 'value' in q ? q.value : q);
+  const count = (b, cls) => (dec(b.ed.save()).match(new RegExp('=\\s*' + cls + '\\(', 'g')) || []).length;
+  /** What an object's own relation says, read from the lines: 'Name fraction · …' ('Name' alone for an IfcMaterial); null without one. */
+  const says = (b, id) => {
+    const rels = [], api = b.ed.api, list = api.GetLineIDsWithType(b.ed.mid, api.GetTypeCodeFromName('IFCRELASSOCIATESMATERIAL'));
+    for (let i = 0; i < list.size(); i++) { const r = line(b, list.get(i)); if (r.RelatedObjects.some((h) => h.value === id)) rels.push(r.RelatingMaterial.value); }
+    if (rels.length !== 1) return rels.length ? rels.length + ' relations' : null;
+    const l = line(b, rels[0]);
+    if (l.MaterialConstituents) return l.MaterialConstituents.map((h) => { const c = line(b, h.value); return v(line(b, c.Material.value).Name) + ' ' + (v(c.Fraction) === null ? '-' : v(c.Fraction).toFixed(4)) + (v(c.Name) === v(line(b, c.Material.value).Name) ? '' : ' (named ' + v(c.Name) + ')'); }).join(' · ');
+    if (l.Materials) return 'list: ' + l.Materials.map((h) => v(line(b, h.value).Name)).join(' · ');
+    return v(l.Name);
+  };
+  const type = (b, key) => [...FM.familyIndex(b.w()).sizes].filter(([, s]) => s.family === key).map(([t]) => t);
+  const put = (b, o) => { const r = b.ed.modelChange(FO.placeFamily({ storey: b.levels[0].guid, ...o })); return { id: r.id, guid: v(line(b, r.id).GlobalId) }; };
+  const partsOf = (b, id) => CC.readElements(b.w()).find((q) => q.id === id).parts.map((p) => (p.material || '(none)') + ' ' + (p.volume * 1e6).toFixed(0)).join(' · ');
+
+  E.ed.modelChange(FO.importFamily(kase()));
+  const T = type(E, 'fam-case')[0];
+  ok(says(E, T) === 'Plywood 0.8714 · Concrete 0.0714', 'the size is made of plywood and concrete, each with its fraction of the volume (244 and 20 of 280)', says(E, T));
+  const a = put(E, { family: 'fam-case', x: 0, y: 0 });
+  ok(says(E, a.id) === null && partsOf(E, a.id) === 'Plywood 244000 · Concrete 20000 · (none) 16000', 'an element says nothing of its own; the carbon check reads its size\'s: the volumes by hand, the bar as a part with no material', says(E, a.id) + ' | ' + partsOf(E, a.id));
+  const cr = CC.calcCarbonModel(E.w());
+  ok(near(cr.res.rows.find((r) => r.factor === 'plywood').mass, 0.244 * 600, 0.01) && near(cr.res.rows.find((r) => r.factor === 'concrete').mass, 0.02 * 2400, 0.01) && cr.res.unmatched.length === 1, 'plywood 146.4 kg, concrete 48 kg, and one part named as not counted', JSON.stringify(cr.res.rows.map((r) => [r.factor, r.mass])));
+
+  // fractions another program wrote: rounded ones are a whole, a real gap is said, percentages are shares
+  const F2 = await building('Fractions'), split = (fr) => {
+    const r = F2.ed.modelChange(FO.placeFamily({ storey: F2.levels[0].guid, family: 'fam-chair', x: 0, y: 0 })), w = F2.w();
+    F2.ed.modelChange(() => { const q = F2.w(); return q.run(() => { q.associateMaterial(r.id, q.make('IFCMATERIALCONSTITUENTSET', null, null, fr.map((f, i) => q.H(q.make('IFCMATERIALCONSTITUENT', null, null, q.H(q.material('M' + i)), f, null))))); return { id: null, ids: [] }; }); });
+    const p = CC.readElements(w).find((q) => q.id === r.id).parts, all = p.reduce((s, q) => s + q.volume, 0);
+    return p.map((q) => (q.material || '(none)') + ' ' + (q.volume / all).toFixed(4)).join(' · ');
+  };
+  const got = [[0.33, 0.33, 0.33], [0.9994, 0.0001], [0.5, 0.3], [null, null], [60, 40]].map(split);
+  ok(got.join(' | ') === 'M0 0.3333 · M1 0.3333 · M2 0.3333 | M0 0.9994 · M1 0.0001 · (none) 0.0005 | M0 0.5000 · M1 0.3000 · (none) 0.2000 | M0 0.5000 · M1 0.5000 | M0 0.6000 · M1 0.4000', 'fractions from elsewhere: 0.33 three times is a whole, a real gap is a part with no material', got.join(' | '));
+
+  // an element with a value of its own
+  const b1 = put(E, { family: 'fam-case', instance: { Skin: 'material-osb' }, x: 3000, y: 0 });
+  ok(says(E, b1.id) === 'OSB sheathing 0.8714 · Concrete 0.0714' && says(E, T) === 'Plywood 0.8714 · Concrete 0.0714' && count(E, 'IFCMATERIALCONSTITUENTSET') === 2, 'an element with a material of its own says so itself; its size stays', says(E, b1.id));
+  const eng = await quiet(IfcModel.create)(WebIFC, null), model = await quiet((q) => eng.load(q))(E.ed.save());
+  const ix = PI.propertyIndex(WebIFC, eng.api, model.modelID, model), mats = ix.ids.map((id) => ix.value('material', id)).sort();
+  ok(mats.join(' | ') === 'OSB sheathing, Concrete | Plywood, Concrete', 'schedules, tags and colour by material read both, the first one from its size', mats.join(' | '));
+  E.ed.modelChange(FO.setFamilyInstance([b1.guid], { Skin: 'material-plywood' }));
+  ok(says(E, b1.id) === null && count(E, 'IFCMATERIALCONSTITUENTSET') === 1 && count(E, 'IFCMATERIALCONSTITUENT') === 2, 'back to its size\'s value: nothing of its own, no set left over', says(E, b1.id));
+  E.ed.undo();
+  ok(says(E, b1.id) === 'OSB sheathing 0.8714 · Concrete 0.0714' && count(E, 'IFCMATERIALCONSTITUENTSET') === 2, 'undone: its own again', says(E, b1.id));
+  E.ed.modelChange(FO.removeFamilyElements([b1.guid]));
+  ok(count(E, 'IFCMATERIALCONSTITUENTSET') === 1 && count(E, 'IFCRELASSOCIATESMATERIAL') === 1, 'deleted: its set goes with it');
+
+  // the family changed
+  const relLine = () => dec(E.ed.save()).split('\n').filter((q) => /IFCRELASSOCIATESMATERIAL|IFCMATERIALCONSTITUENT/.test(q)).join('\n'), r0 = relLine();
+  E.ed.modelChange(FO.saveFamily(kase()));
+  ok(relLine() === r0, 'saved again as it is: the same lines');
+  E.ed.modelChange(FO.saveFamily(kase({ slab: 'material-plywood' })));
+  ok(says(E, T) === 'Plywood 0.9429' && count(E, 'IFCMATERIALCONSTITUENTSET') === 1, 'the slab in plywood too: one material, 264 of 280', says(E, T));
+  const one = kase({ slab: 'material-plywood' }); one.solids.pop();
+  E.ed.modelChange(FO.saveFamily(one));
+  ok(says(E, T) === 'Plywood' && !count(E, 'IFCMATERIALCONSTITUENTSET') && !count(E, 'IFCMATERIALCONSTITUENT') && partsOf(E, a.id) === 'Plywood 264000', 'one material all through: the IfcMaterial itself', says(E, T));
+  E.ed.modelChange(() => { const w = E.w(); return w.run(() => { PM.saveMaterial(w, { ...PM.readMaterials(w).find((m) => m.id === 'material-plywood'), name: 'Birch plywood' }); return { id: null, ids: [] }; }); });
+  ok(says(E, T) === 'Birch plywood', 'renamed in the material library: the family follows', says(E, T));
+  E.ed.modelChange(FO.saveFamily(kase({ slab: '', body: '' })));
+  ok(says(E, T) === null && !count(E, 'IFCRELASSOCIATESMATERIAL'), 'no material any more: none in the IFC');
+  // a material another program gave
+  E.ed.modelChange(() => { const w = E.w(); return w.run(() => { w.associateMaterial(type(E, 'fam-case')[0], w.make('IFCMATERIAL', w.L('Oak 40'), null, null)); return { id: null, ids: [] }; }); });
+  E.ed.modelChange(FO.saveFamily(kase({ slab: '', body: '' })));
+  ok(says(E, T) === 'Oak 40', 'one that came from elsewhere stays when the family names none', says(E, T));
+  E.ed.modelChange(FO.saveFamily(kase()));
+  ok(says(E, T) === 'Birch plywood 0.8714 · Concrete 0.0714', 'and gives way when it does', says(E, T));
+  E.ed.modelChange(FO.removeFamilyElements([a.guid]));
+  E.ed.modelChange(FO.removeFamily('fam-case'));
+  ok(!count(E, 'IFCRELASSOCIATESMATERIAL') && !count(E, 'IFCMATERIALCONSTITUENTSET'), 'the family removed: no relation and no set left');
+  while (E.ed.changes.length) E.ed.undo();
+  ok(strip0(dec(E.ed.save())) === bare, 'everything undone: the file as it was, line for line');
+  while (E.ed.undone.length) E.ed.redo();
+  ok(!count(E, 'IFCRELASSOCIATESMATERIAL'), 'and done again: the same end');
+
+  // a door: its frame is as deep as its wall
+  const G = await building('Door'), door = { format: 'cadcraft-family', version: 1, key: 'fam-mdoor', name: 'Solid door', kind: 'door', host: 'wall', base: 'door-single', ifc: { class: 'IfcDoor' },
+    params: [{ key: 'Width', kind: 'length', value: 1000 }, { key: 'Height', kind: 'length', value: 2000 }],
+    solids: [{ id: 'jamb', op: 'box', x0: 0, y0: '-WallThickness / 2', z0: 0, x1: 100, y1: 'WallThickness / 2', z1: 'Height', style: 'frame', material: 'material-studs' }, { id: 'leaf', op: 'box', x0: 100, y0: -20, z0: 0, x1: 'Width', y1: 20, z1: 'Height', style: 'leaf', material: 'material-plywood' }], booleans: [] };
+  G.ed.modelChange(FO.importFamily(door));
+  G.ed.modelChange(OPS.drawWalls({ storey: G.levels[0].guid, segs: [{ a: [0, 0], b: [6000, 0] }], typeKey: 'ext-2x6' }));
+  const wl = OPS.snapshotModel(G.ed).walls[0], dr = G.ed.modelChange(OPS.placeOpening({ wall: wl.guid, typeKey: 'door-single', family: 'fam-mdoor', offset: 1000, width: 1000, height: 2000 }));
+  const share = (t) => { const j = 100 * t, l = 900 * 40; return { j: (j / (j + l)).toFixed(4), l: (l / (j + l)).toFixed(4) }; };
+  const own = share(wl.t), did = dr.id, sets = count(G, 'IFCMATERIALCONSTITUENTSET');
+  ok(says(G, did) === [['Plywood', own.l], ['Wood framing', own.j]].sort((p, q) => q[1] - p[1]).map((q) => q.join(' ')).join(' · '), 'a door in a wall ' + wl.t + ' thick: its own shares, the frame as deep as that wall', says(G, did) + ' of its size ' + says(G, type(G, 'fam-mdoor')[0]));
+  G.ed.modelChange(OPS.removeWalls([wl.guid]));
+  ok(sets === 2 && count(G, 'IFCMATERIALCONSTITUENTSET') === 1 && says(G, did) === null, 'its wall deleted with it: its own material data goes, its size\'s stays', sets + ' → ' + count(G, 'IFCMATERIALCONSTITUENTSET'));
+
+  // the colours: measuring must not make the engine remember them too early
+  const H = await building('Colours');
+  H.ed.modelChange(FO.importFamily(kase()));
+  const h1 = put(H, { family: 'fam-case', x: 0, y: 0 }), seen = new Set();
+  H.ed.api.StreamAllMeshes(H.ed.mid, (q) => { if (q.expressID === h1.id) for (let i = 0; i < q.geometries.size(); i++) { const c = q.geometries.get(i).color; seen.add('#' + [c.x, c.y, c.z].map((n) => Math.round(n * 255).toString(16).padStart(2, '0')).join('')); } });
+  ok(seen.has(lib['material-plywood'].color) && seen.has(lib['material-concrete'].color) && seen.size === 3, 'drawn at once in its three colours', [...seen].join());
+
+  // IFC2X3 has no fractions
+  const x3 = await (async () => { const eng = await quiet(IfcModel.create)(WebIFC, null); await quiet((q) => eng.load(q))(fs.readFileSync(path.join(ROOT, 'tools/detailcraft-test/fixtures/ios-steel-ifc2x3.ifc'))); const ed = new IfcEditor(WebIFC, eng); return { ed, w: () => { const w = new ModelWriter(WebIFC, ed.api, ed.mid); FO.familyWriter(w); return w; } }; })();
+  const had = count(x3, 'IFCMATERIALLIST'), text0 = strip0(dec(x3.ed.save()));
+  x3.ed.modelChange(FO.importFamily(kase()));
+  ok(says(x3, type(x3, 'fam-case')[0]) === 'list: Plywood · Concrete' && count(x3, 'IFCMATERIALLIST') === had + 1, 'IFC2X3: a list of the two, the larger first', says(x3, type(x3, 'fam-case')[0]));
+  x3.ed.modelChange(FO.removeFamily('fam-case'));
+  ok(count(x3, 'IFCMATERIALLIST') === had, 'IFC2X3: the list goes with the family, the file\'s own stay');
+  while (x3.ed.changes.length) x3.ed.undo();
+  ok(strip0(dec(x3.ed.save())) === text0, 'IFC2X3: undone line for line');
+}
+x = await call('carbon_check');
+ok(!x.bad && x.v.byMaterial.some((q) => /brick/i.test(JSON.stringify(q))), 'the assistant\'s carbon check counts the cupboard\'s brick doors', x.text.slice(0, 500));
+
 while (steps()) C.ed.undo();
 const strip = (s) => s.split('\n').filter((q) => /^#\d+=/.test(q)).length;
 ok(strip(dec(C.ed.save())) === strip(before), 'everything undone: as many lines in the file as before');

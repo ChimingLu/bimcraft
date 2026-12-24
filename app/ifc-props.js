@@ -132,11 +132,17 @@ export function propertyIndex(W, api, mid, model, { spaces = false } = {}) {
       .map((h) => { const x = get(h.value); return x && x.Material ? matName(x.Material.value, depth + 1) : matName(h.value, depth + 1); }).filter(Boolean);
     return parts.length ? [...new Set(parts)].join(', ') : plain(m.LayerSetName ?? m.Name);
   };
+  const given = new Map();   // element or type → the names
   for (const rid of list(code('IFCRELASSOCIATESMATERIAL'))) {
     const r = get(rid);
     if (!r?.RelatingMaterial) continue;
     const n = matName(r.RelatingMaterial.value);
-    for (const h of r.RelatedObjects || []) if (want.has(h.value)) put('material', '', '', h.value, n);
+    for (const h of r.RelatedObjects || []) { given.set(h.value, n); if (want.has(h.value)) put('material', '', '', h.value, n); }
+  }
+  // an element that names none is made of what its type is made of
+  for (const rid of list(code('IFCRELDEFINESBYTYPE'))) {
+    const r = get(rid), n = given.get(r?.RelatingType?.value);
+    if (n !== undefined) for (const h of r.RelatedObjects || []) if (want.has(h.value)) put('material', '', '', h.value, n);
   }
 
   const fields = [];

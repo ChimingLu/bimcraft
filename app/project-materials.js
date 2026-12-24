@@ -113,6 +113,15 @@ export function materialEntity(w,material) {
   else w.make(cls,w.H(id),props,null,w.L('CadCraft_Material'));
   return id;
 }
+/** The IfcMaterials of the file that stand for a material of the library, whichever (materialEntity made them). */
+export function materialEntities(w) {
+  const out=new Set();
+  for(const id of ids(w.api,w.mid,w.v4?'IFCMATERIALPROPERTIES':'IFCEXTENDEDMATERIALPROPERTIES')) {
+    const p=w.api.GetLine(w.mid,id,false);
+    if(val(p?.Name)==='CadCraft_Material' && p.Material) out.add(p.Material.value);
+  }
+  return out;
+}
 export function writeMaterialLayers(w,layers) {
   const normalized=layers.map(normalizeLayer), materials=readMaterials(w,normalized);
   for(const l of normalized) if(l.kind==='material' && !materials.some(m=>m.id===l.materialId)) throw new Error(tr('wall.err.a_layer_references_a_missing_material_choose_a_m'));

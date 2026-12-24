@@ -9,7 +9,7 @@
  *   readElements(w, { geometry = true }) → [item]     carbon.js's items: quantities from the element's own Qto_* set (NetVolume, GrossVolume, Volume;
  *                                                      NetArea / GrossArea / NetSideArea / GrossSideArea / GrossFootprintArea / Area; Length), else the
  *                                                      volume of its closed mesh (qsource 'geometry'); a layered or constituent material splits the
- *                                                      VOLUME by layer thickness / equal shares; the element's type supplies the material it lacks
+ *                                                      VOLUME by layer thickness / fraction / equal shares; the element's type supplies the material it lacks
  *   readSettings(w)    → { rows, user, modules, floorArea }   the merged table and the typed settings
  *   floorAreaOf(w)     → m²    IfcSpace floor areas (Qto), else the floor slabs' areas; 0 when the model has neither
  *   calcCarbonModel(w, { modules?, floorArea?, rows?, geometry? }) → { ok, res, problems, items }
@@ -75,7 +75,11 @@ function materialsOf(w, def, depth = 0) {
   }
   if (type === 'IFCMATERIALCONSTITUENTSET') {
     const c = (l.MaterialConstituents || []).map((h) => get(w, hid(h))).filter(Boolean).map((y) => ({ name: val(get(w, hid(y.Material))?.Name), f: Number(val(y.Fraction)) })).filter((y) => y.name);
-    const fs = c.reduce((s, y) => s + (y.f > 0 ? y.f : 0), 0);
+    const fs = c.reduce((s, y) => s + (y.f > 0 ? y.f : 0), 0), rest = 1 - fs;
+    // every fraction is given and they leave out more than their rounding explains (0.33 three times is a whole): that rest is a part of no named
+    // material, not more of the others
+    const slack = c.length * 0.5 * 10 ** -Math.max(...c.map((y) => (String(y.f).split('.')[1] || '').length));
+    if (c.length && c.every((y) => y.f > 0) && rest > slack) return [...c.map((y) => ({ name: String(y.name), share: y.f })), { name: '', share: rest }];
     return c.map((y) => ({ name: String(y.name), share: fs > 0 ? (y.f > 0 ? y.f / fs : 0) : 1 / c.length }));
   }
   if (type === 'IFCMATERIALPROFILESETUSAGE') return materialsOf(w, hid(l.ForProfileSet), depth + 1);

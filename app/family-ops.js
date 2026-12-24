@@ -32,7 +32,7 @@ import { readWalls } from './model-walls.js';
 import { DOOR_TYPES, WINDOW_TYPES, openingType } from './opening-types.js';
 import { STARTER_KEYS, STARTER_FURNITURE, STARTER_FIXTURES, starterRecipe } from './family-starters.js';
 import { readFamily, evaluateFamily, familyIndex, familyFor, storeFamily, sizeTypeFor, writeSizeMaps, sizeValues, sizeKey, sizeRows,
-  typePset, setTypePset, SIZE_PSET, FAMILY_PSET, CONNECTOR_PSET, newFamilyKey, defaultSizeName, forgetFamilyIndex, DETAIL_PSET, DETAIL_CHOICES, evalCtx, readInstance, writeInstance, hasInstance, instanceValues, familyShape } from './family-model.js';
+  typePset, setTypePset, SIZE_PSET, FAMILY_PSET, CONNECTOR_PSET, newFamilyKey, defaultSizeName, forgetFamilyIndex, DETAIL_PSET, DETAIL_CHOICES, evalCtx, readInstance, writeInstance, hasInstance, instanceValues, familyShape, setMadeOf } from './family-model.js';
 import { PIPE_SYSTEMS, DUCT_SYSTEMS, joinPorts } from './mep-model.js';
 import { round } from './model-write.js';
 import { classesFor } from './ifc-place.js';
@@ -308,7 +308,9 @@ function reshape(w, id, typeId) {
     if (hasInstance(fam, inst)) {
       const ev = evaluateFamily(fam, { ...size.values, ...inst }, evalCtx(w));
       if (!ev.ok) throw fail(ev.error.key, ev.error.fill);
-      w.setShape(id, familyShape(w, fam, ev));
+      const own = familyShape(w, fam, ev);
+      w.setShape(id, own.reps);
+      setMadeOf(w, id, own.made, { type: typeId });
       return;
     }
   }
@@ -317,6 +319,7 @@ function reshape(w, id, typeId) {
   l.Representation = shape ? w.H(shape) : null;
   w.write(l);
   if (old) w.dropTree(old);
+  setMadeOf(w, id, []);   // made of what its size is made of
 }
 
 /** The project's detail level for families (family-model.js familyDetail): every family's saved solids and plan symbols are made again at it. One undo step. */

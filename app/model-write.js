@@ -28,6 +28,7 @@
  */
 import { IfcPlacer, undoJournal } from './ifc-place.js';
 import { ids, val, inv4, mul4, deleteLine } from './ifc-util.js';
+import { materialEntities } from './project-materials.js';
 
 const D2R = Math.PI / 180;
 const isH = (v) => v && typeof v === 'object' && v.type === 5 && typeof v.value === 'number';
@@ -323,6 +324,19 @@ export class ModelWriter extends IfcPlacer {
     return null;
   }
 
+  /** What a relation that is gone leaves behind: a material usage, or a set / list of materials nothing else has whose materials are all the project
+   *  library's (families write those, family-model.js setMadeOf). One that came with the file from elsewhere stays, and so does every IfcMaterial. */
+  dropMaterialDef(def) {
+    const api = this.api, mid = this.mid, l = api.GetLine(mid, def, false);
+    if (!l) return;
+    if (/USAGE$/i.test(l.constructor?.name || '')) { this.touch(def); deleteLine(api, mid, def); return; }
+    const parts = (l.MaterialConstituents || []).map((h) => h.value), mats = parts.length ? parts.map((c) => api.GetLine(mid, c, false)?.Material?.value) : (l.Materials || []).map((h) => h.value);
+    if (!mats.length || ids(api, mid, 'IFCRELASSOCIATESMATERIAL').some((r) => api.GetLine(mid, r, false)?.RelatingMaterial?.value === def)) return;
+    const library = materialEntities(this);
+    if (!mats.every((m) => library.has(m))) return;
+    for (const id of [def, ...parts]) { this.touch(id); deleteLine(api, mid, id); }
+  }
+
   /** Openings and what fills them: voids (element → [openings]), voidHost (opening → element), fills (opening → [door…]),
    *  filledBy (door → opening). Read now (cheap: two relationship classes). */
   hostIndex() {
@@ -378,7 +392,7 @@ export class ModelWriter extends IfcPlacer {
         // a material usage or a set of this element alone goes with its relation
         const m = l.RelatingMaterial?.value;
         deleteLine(api, mid, rid);
-        if (m) { const ml = api.GetLine(mid, m, false); if (/USAGE$/i.test(ml?.constructor?.name || '')) { this.touch(m); deleteLine(api, mid, m); } }
+        if (m) this.dropMaterialDef(m);
       } else if (changed) { this.touch(rid); this.write(line); }
     }
     for (const def of own) this.dropTree(def);

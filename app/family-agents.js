@@ -220,7 +220,7 @@ export const recipeFormat = () => ({
   },
   plane: PLANES,
   style: { note: 'A style is only a colour: wood is one brown, not oak or walnut.', colours: Object.fromEntries(Object.entries(STYLES).map(([k, st]) => [k, hex(st.rgb) + (st.tr ? ', see-through' : '')])) },
-  material: 'A solid\'s material colours it instead of its style. It is the id of one of the project\'s materials (family_describe lists them in materials, such as "material-plywood"), or the key of a material parameter when sizes differ in it. A name such as "Oak" is no id. No tool adds a material: the person does, in Draw, Material library.',
+  material: 'A solid\'s material colours it instead of its style. It is the id of one of the project\'s materials (family_describe lists them in materials, such as "material-plywood"), or the key of a material parameter when sizes differ in it. A name such as "Oak" is no id. No tool adds a material: the person does, in Draw, Material library. The IFC names it as what the element is made of, with its share of the volume: carbon_check and schedules read that. A solid with only a style counts there as not named.',
   placing: 'family_insert puts the recipe\'s point x = 0, y = 0, z = 0 at the place given: the middle of the front edge, on the floor, when the axes are used as above. At rot 0 the front faces -y (south) and the depth goes to +y (north); rot turns it counter-clockwise about that point.',
   booleans: '{ id, op: "difference" | "union", a, b }: a and b are ids of solids or earlier booleans, each used once',
   connectors: '{ id, name?, domain: "pipe" | "duct", system, x, y, z, dir, size, flow: "in" | "out" }: only for families placed on a floor', connectorDir: Object.keys(CONNECTOR_DIRS), system: SYSTEMS,

@@ -34,7 +34,8 @@
  *   readFamily(obj) → { ok, family, errors: [{ key, fill }] }
  *   evaluateFamily(fam, values, { wallThickness, face }) → { ok, values, solids: Map, roots, connectors: [{ id, name, domain,
  *     system, p, dir, size, flow }] } | { ok: false, error: { key, fill } }
- *   bodyItems(w, ev) → { items, type }                           IFC items (styled) for an evaluated family
+ *   bodyItems(w, ev) → { items, type, made }                     IFC items (styled) for an evaluated family, and the project materials they are made of
+ *   setMadeOf(w, id, made, { type })                              those materials as the IFC material data of a size's type or an element
  *   inputParams(fam) / sizeValues(fam, values) / sizeKey(fam, values) / defaultSizeName(fam, values)
  *   familyIndex(w) → { groups: Map key → { id, fam }, sizes: Map typeId → { family, name, values } , occ: Map typeId → [ids] }
  *   familyFor(w, key) → recipe (stored, else a starter) | null      storeFamily(w, fam) → group id (made or updated)
@@ -47,7 +48,7 @@ import { parse, evaluate, ExprError, NAME_RE, RESERVED } from './expr.js';
 import { starterRecipe } from './family-starters.js';
 import { openingType } from './opening-types.js';
 import { round } from './model-write.js';
-import { readMaterials } from './project-materials.js';
+import { readMaterials, materialEntity, materialEntities } from './project-materials.js';
 import { readSymbol, symbolExprs, evalSymbol, symbolCurves, FILL_KEYS, DETAIL_LEVELS, detailRank } from './family-symbol.js';
 export { DETAIL_LEVELS, detailRank };
 import { ids, val, deleteLine } from './ifc-util.js';
@@ -742,17 +743,17 @@ export function detailForScale(setting, n) {
   if (setting !== 'auto') return setting;
   return !(n > 0) ? 'fine' : n >= 200 ? 'coarse' : n >= 75 ? 'medium' : 'fine';
 }
-/** A project material by id: { name, color '#rrggbb', rgb [0–1] } or null (not in the library: the solid's own style is used). */
+/** A project material by id: { id, name, category, color '#rrggbb', rgb [0–1] } or null (not in the library: the solid's own style is used). */
 export function projectMaterial(w, id) {
   if (!w._famMats) {
     w._famMats = new Map();
-    try { for (const m of readMaterials(w)) if (/^#[0-9a-f]{6}$/i.test(m.color || '')) w._famMats.set(m.id, { name: String(m.name || m.id), color: m.color.toLowerCase(), rgb: [1, 3, 5].map((i) => parseInt(m.color.slice(i, i + 2), 16) / 255) }); } catch (e) { /* a library that cannot be read gives no materials */ }
+    try { for (const m of readMaterials(w)) if (/^#[0-9a-f]{6}$/i.test(m.color || '')) w._famMats.set(m.id, { id: m.id, name: String(m.name || m.id), category: String(m.category || ''), color: m.color.toLowerCase(), rgb: [1, 3, 5].map((i) => parseInt(m.color.slice(i, i + 2), 16) / 255) }); } catch (e) { /* a library that cannot be read gives no materials */ }
   }
   return w._famMats.get(id) || null;
 }
-/** The evaluated family's top items, each styled; the representation type that fits them. */
+/** The evaluated family's top items, each styled; the representation type that fits them; the materials they are made of (madeOf). */
 export function bodyItems(w, ev) {
-  const items = [];
+  const items = [], mats = [];
   const csg = ev.roots.some((n) => n.kind === 'bool');
   const disk = [...ev.solids.values()].some((s) => s.visible && s.op === 'sweep');
   for (const n of ev.roots) {
@@ -760,9 +761,81 @@ export function bodyItems(w, ev) {
     if (n.kind === 'bool') id = w.make('IFCCSGSOLID', w.H(id));
     const st = STYLES[n.style] || STYLES.solid, mat = n.material ? projectMaterial(w, n.material) : null;
     w.styleItem(id, mat ? w.surfaceStyle('Family: ' + mat.name + ' ' + mat.color, mat.rgb, 0) : w.surfaceStyle(tr(st.name), st.rgb, st.tr));
-    items.push(id);
+    items.push(id); mats.push(mat);
   }
-  return { items, type: csg ? 'SolidModel' : disk ? 'AdvancedSweptSolid' : 'SweptSolid' };
+  return { items, type: csg ? 'SolidModel' : disk ? 'AdvancedSweptSolid' : 'SweptSolid', made: madeOf(w, items, mats) };
+}
+
+// ---- what a family is made of, as IFC material data (carbon, cost, schedules, colour by material and other programs read this, not the colours)
+/**
+ * The project materials of the top items and the share of the volume each takes, the largest first: [{ id, name, category, share }]. Items with a style
+ * only count in the whole, so the shares then add up to less than 1. [] when no item has a material; share is null when nothing could be measured.
+ */
+function madeOf(w, items, mats) {
+  const by = new Map();
+  for (const m of mats) if (m && !by.has(m.id)) by.set(m.id, { id: m.id, name: m.name, category: m.category, share: 1 });
+  if (!by.size || (by.size === 1 && mats.every(Boolean))) return [...by.values()];   // one material all through: nothing to measure
+  const vol = items.map((id) => itemVolume(w, id)), all = vol.reduce((s, v) => s + v, 0);
+  for (const m of by.values()) m.share = all > 0 ? round(mats.reduce((s, x, i) => s + (x?.id === m.id ? vol[i] : 0), 0) / all) : null;
+  return [...by.values()].sort((a, b) => b.share - a.share || (a.id < b.id ? -1 : 1));
+}
+/** A solid item's volume from its own mesh (cuts taken off), in the file's units. The mesh is not kept and no colour is read: the engine would
+ *  remember the colours it found before the rest is written. */
+function itemVolume(w, id) {
+  try { return Math.abs(w.api.geometry(w.mid).operand(id, 0).volume()) || 0; } catch (e) { return 0; }
+}
+/** The relations that give an object its material (read once per writer: a family may have hundreds of elements). */
+function madeRels(w, id) {
+  if (!w._madeRels) {
+    w._madeRels = new Map();
+    for (const rid of ids(w.api, w.mid, 'IFCRELASSOCIATESMATERIAL')) {
+      for (const h of w.api.GetLine(w.mid, rid, false)?.RelatedObjects || []) { if (!w._madeRels.has(h.value)) w._madeRels.set(h.value, []); w._madeRels.get(h.value).push(rid); }
+    }
+  }
+  return (w._madeRels.get(id) || []).filter((rid) => (w.api.GetLine(w.mid, rid, false)?.RelatedObjects || []).some((h) => h.value === id));
+}
+/** What an object's own material data says: Map(IfcMaterial → share, null when it says none); null when it has none, or a kind families do not write. */
+function readMadeOf(w, id) {
+  const rel = madeRels(w, id)[0], def = rel ? w.api.GetLine(w.mid, rel, false).RelatingMaterial?.value : null, l = def ? w.api.GetLine(w.mid, def, false) : null;
+  if (!l) return null;
+  if (l.MaterialConstituents) return new Map(l.MaterialConstituents.map((h) => { const c = w.api.GetLine(w.mid, h.value, false), f = val(c?.Fraction); return [c?.Material?.value, Number.isFinite(f) ? f : null]; }));
+  if (l.Materials) return new Map(l.Materials.map((h) => [h.value, null]));
+  return /^IfcMaterial$/i.test(l.constructor?.name || '') ? new Map([[def, 1]]) : null;
+}
+const sameMade = (a, b, tol) => !!a && !!b && a.size === b.size && [...a].every(([m, s]) => b.has(m) && (s === null || b.get(m) === null ? s === b.get(m) : Math.abs(s - b.get(m)) <= tol));
+/**
+ * Write what a size's type, or an element with a shape of its own, is made of (`made` from bodyItems) in place of what was there: the IfcMaterial itself
+ * when it is one all through, else an IfcMaterialConstituentSet with each one's fraction of the volume (IFC2X3 has no fractions: an IfcMaterialList).
+ * `type`: the element's size; an element made of the same as its size gets nothing of its own (IFC: what a type is made of holds for its elements).
+ * With nothing to write, only materials of the project's library are taken off: one that came with the file from elsewhere stays.
+ */
+export function setMadeOf(w, id, made, { type = null } = {}) {
+  const want = new Map(made.map((m) => [materialEntity(w, m), w.v4 || made.length === 1 ? m.share : null]));
+  if (!w.v4 && want.size === 1) want.set([...want.keys()][0], 1);
+  if (!want.size || (type && sameMade(want, readMadeOf(w, type), 0.001))) {
+    const has = readMadeOf(w, id), ours = has ? materialEntities(w) : null;
+    if (has && [...has.keys()].every((m) => ours.has(m))) dropMadeOf(w, id);
+    return;
+  }
+  if (sameMade(want, readMadeOf(w, id), 1e-6)) return;
+  dropMadeOf(w, id);
+  const list = [...want];
+  let def = list[0][0];
+  if (list.length > 1 || (list[0][1] !== null && list[0][1] < 1)) {
+    def = w.v4 ? w.make('IFCMATERIALCONSTITUENTSET', null, null, made.map((m, i) => w.H(w.make('IFCMATERIALCONSTITUENT', w.L(m.name), null, w.H(list[i][0]), list[i][1], m.category ? w.L(m.category) : null))))
+      : w.make('IFCMATERIALLIST', list.map(([m]) => w.H(m)));
+  }
+  const rid = w.associateMaterial(id, def);
+  w._madeRels.set(id, [...(w._madeRels.get(id) || []), rid]);
+}
+/** Take an object's own material data off it: a relation left empty goes, with its set or list. */
+function dropMadeOf(w, id) {
+  for (const rid of madeRels(w, id)) {
+    const l = w.touch(rid), rest = l.RelatedObjects.filter((h) => h.value !== id);
+    if (rest.length) { l.RelatedObjects = rest; w.write(l); continue; }
+    deleteLine(w.api, w.mid, rid);
+    if (l.RelatingMaterial) w.dropMaterialDef(l.RelatingMaterial.value);
+  }
 }
 
 // ======================================================================================================== families in a file
@@ -935,6 +1008,7 @@ export function writeSizeMaps(w, typeId, fam, values) {
   for (const x of old) if (!maps.some((h) => h.value === x.id)) dropMap(w, x.id);
   tl.RepresentationMaps = maps;
   w.write(tl);
+  setMadeOf(w, typeId, body.made);
 }
 /** A map and the mapped items (and their representations) that point at it. */
 function dropMap(w, mapId) {
@@ -958,11 +1032,11 @@ function dropMap(w, mapId) {
   if (rep) w.dropTree(rep);
 }
 /** The plan outline of an unhosted family: each visible solid's outline seen from above, as 2D polylines. */
-/** An element's own shape (a placed one that sets instance parameters): the family's solids at its values, and its footprint. */
+/** An element's own shape (a placed one that sets instance parameters): the family's solids at its values and its footprint, as { reps, made }. */
 export function familyShape(w, fam, ev) {
   const body = bodyItems(w, ev), reps = [w.rep('body', 'Body', body.type, body.items)];
   if (fam.host !== 'wall') { const fp = footprint(w, ev, fam); if (fp) reps.push(w.rep('foot', 'FootPrint', 'GeometricCurveSet', [fp])); }
-  return reps;
+  return { reps, made: body.made };
 }
 function footprint(w, ev, fam) {
   if (fam?.symbol?.parts.length && ev.symbol?.length) {   // the family's own symbol is what other programs see in plan too

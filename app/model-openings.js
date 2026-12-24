@@ -38,7 +38,7 @@ import { readWalls, WALL_PSET, wallLevelsPassed } from './model-walls.js';
 import { readLevels } from './model-levels.js';
 import { t as tr } from './i18n.js';
 import { DOOR_TYPES, WINDOW_TYPES, openingType, openingTypeName, handKind } from './opening-types.js';
-import { familyFor, familyIndex, sizeTypeFor, evaluateFamily, bodyItems, sizeValues, evalCtx, readInstance, writeInstance, instanceValues } from './family-model.js';
+import { familyFor, familyIndex, sizeTypeFor, evaluateFamily, bodyItems, sizeValues, evalCtx, readInstance, writeInstance, instanceValues, setMadeOf } from './family-model.js';
 import { hostFrame, hostOffset, openingCut, wallGeom } from './model-arcs.js';   // 0.6 round 2 (bim-comforts_PART_2): openings in curved walls
 
 const IN = 25.4;
@@ -191,6 +191,7 @@ function writeOpening(w, { id, opening }, op, host) {
   if (!ev.ok) throw Object.assign(new Error(ev.error.key), { key: ev.error.key, fill: ev.error.fill });
   const body = bodyItems(w, ev);
   w.setShape(id, [w.rep('body', 'Body', body.type, body.items)]);
+  setMadeOf(w, id, body.made, { type: typeOf(w, id) });   // its frame is as deep as its own wall: the shares can differ from its size's
   const door = op.kind === 'door';
   const external = !!w.readPset(host.id, 'Pset_WallCommon')?.IsExternal;
   w.upsertPset(id, door ? DOOR_PSET : WINDOW_PSET, [['TypeKey', 'IFCIDENTIFIER', op.typeKey], ['Family', 'IFCIDENTIFIER', fam.key], ['Width', 'IFCPOSITIVELENGTHMEASURE', round(w.u(op.width))], ['Height', 'IFCPOSITIVELENGTHMEASURE', round(w.u(op.height))],
