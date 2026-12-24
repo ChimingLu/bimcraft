@@ -168,6 +168,8 @@ export default {
   'fam.ed.undo': 'Deshacer en el editor (Ctrl+Z)',
   'fam.ed.redo': 'Rehacer en el editor (Ctrl+Y)',
   'fam.ed.save': 'Guardar la familia',
+  'fam.ed.leave': 'Los cambios de esta familia no se han guardado.',
+  'fam.ed.leave.stay': 'Seguir editando',
   'fam.ed.tab.params': 'Parámetros',
   'fam.ed.tab.solids': 'Sólidos',
   'fam.ed.tab.booleans': 'Booleanas',

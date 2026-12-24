@@ -16,6 +16,7 @@
  *              handles [data-fe-handles]: the size's (Width, Depth, Height) or the picked solid's faces; dragging a handle bound
  *              to a parameter changes the size previewed, a handle on a typed number changes the number.
  *   Undo / Redo inside the editor (Ctrl+Z / Ctrl+Y); Save [data-fe-save] = one undo step in the model (family-ops.js saveFamily).
+ *   Cancel [data-fe-cancel] and Esc ask first [data-fe-leave] when the family has changes that are not saved.
  * Editing logic is family-edit.js (no DOM, Node-tested). window.bimcraftFamilyEditor = { state, api } while open (tests).
  */
 import * as FE from './family-edit.js';
@@ -59,6 +60,8 @@ const STYLE = `
 .bc-fam-ed [data-fe-panel] { max-width: 100%; overflow-x: auto; }   /* the table of parameters has a column more: it scrolls inside the panel on a phone, never the dialog */
 .bc-fam-ed .bc-fe-tabs { flex-wrap: wrap; }
 .bc-fam-ed textarea.bc-input { width: 100%; }
+.bc-fam-ed { scroll-padding-bottom: 4.5rem; }   /* a box reached with Tab stops above the bar with Save, not under it */
+@media (min-width: 761px) { .bc-fam-ed .bc-fe-grid > :last-child { position: sticky; top: 0; align-self: start; } }   /* the preview stays in sight beside a long form */
 .bc-fam-ed > form > .bc-lib-actions { position: sticky; bottom: -1.1rem; z-index: 2; margin: .75rem -1.25rem -1.1rem; padding: .6rem 1.25rem; background: var(--sheet); border-top: var(--pen-1, 1px) solid var(--line); }
 @media (max-width: 760px) { .bc-fam-ed input, .bc-fam-ed select, .bc-fam-ed textarea { font-size: 16px; } }
 `;
@@ -124,7 +127,7 @@ export function openFamilyEditor({ root, t, units, recipe, values, starter = fal
   sketch.append(cs);
   sketchBox.append(el('h3', {}, t('fam.ed.sketch')), el('p', { className: 'bc-muted', 'data-fe-sketchhint': '' }, t('fam.ed.sketch.hint')), sketch);
   const saveB = btn({ 'data-fe-save': '' }, t('fam.ed.save'), () => save(), null, true);
-  const cancelB = btn({ 'data-fe-cancel': '' }, t('model.gp.cancel'), () => dlg.close());
+  const cancelB = btn({ 'data-fe-cancel': '' }, t('model.gp.cancel'), () => leave());
   const dlg = el('dialog', { className: 'bc-dialog bc-fam-ed', 'data-fam-editor': E.fam.key, 'aria-labelledby': 'bc-fe-h' },
     el('form', { method: 'dialog' },
       el('h2', { className: 'bc-h', id: 'bc-fe-h' }, t('fam.ed.title', { name: E.fam.name })),
@@ -136,6 +139,26 @@ export function openFamilyEditor({ root, t, units, recipe, values, starter = fal
         el('div', {}, view, el('div', { className: 'bc-fe-row' }, el('label', {}, el('span', {}, t('fam.ed.handles') + ' '), handleSel), el('span', { className: 'bc-muted', 'data-fe-pvstate': '' })), pvBox, sketchBox)),
       errEl, el('p', { className: 'bc-lib-actions' }, saveB, cancelB)));
   root.append(dlg);
+  const start = JSON.stringify(E.fam);
+  let asking = false;
+  /** Close without saving; with changes to the family, only after asking (the size shown is not a change). */
+  function leave() {
+    const a = document.activeElement;
+    if (a && dlg.contains(a) && a.matches('input, textarea')) a.blur();   // a value typed and not yet taken counts
+    if (JSON.stringify(E.fam) === start) { dlg.close(); return; }
+    const ask = el('dialog', { className: 'bc-dialog', 'data-fe-leave': '', 'aria-labelledby': 'bc-fe-leave-h' },
+      el('h2', { className: 'bc-h', id: 'bc-fe-leave-h' }, t('fam.ed.leave')),
+      el('p', { className: 'bc-lib-actions' }, btn({ 'data-fe-stay': '' }, t('fam.ed.leave.stay'), () => ask.close(), null, true),
+        btn({ 'data-fe-discard': '' }, t('unsaved.discard'), () => { ask.close(); dlg.close(); })));
+    ask.addEventListener('close', () => { asking = false; ask.remove(); if (dlg.open) saveB.focus(); });
+    root.append(ask);
+    asking = true;
+    ask.showModal();
+  }
+  dlg.addEventListener('cancel', (e) => { if (e.target === dlg) { e.preventDefault(); leave(); } });
+  // a browser lets a page stop only the first of two Esc in a row through the cancel event, and the focus may be on no box at all: the key itself is taken
+  const onEsc = (e) => { if (e.key !== 'Escape' || e.isComposing || asking) return; e.preventDefault(); e.stopPropagation(); leave(); };
+  document.addEventListener('keydown', onEsc, true);
   dlg.addEventListener('keydown', (e) => {
     const k = e.key.toLowerCase();
     if ((e.ctrlKey || e.metaKey) && (k === 'z' || k === 'y')) {
@@ -148,6 +171,7 @@ export function openFamilyEditor({ root, t, units, recipe, values, starter = fal
   });
   dlg.addEventListener('close', () => {
     try { v?.resizeObserver?.disconnect(); v?.renderer?.dispose(); v?.renderer?.forceContextLoss?.(); } catch (e) { /* gone */ }
+    document.removeEventListener('keydown', onEsc, true);
     dlg.remove();
     if (typeof window !== 'undefined' && window.bimcraftFamilyEditor?.state === E) window.bimcraftFamilyEditor = null;
     onClose?.();
@@ -214,7 +238,8 @@ export function openFamilyEditor({ root, t, units, recipe, values, starter = fal
     const rows = E.fam.params.map((p, i) => {
       const valIn = valueControl({ p, value: p.value, L, units, parseLen, t, materials, attrs: { 'data-fe-pval': p.key, 'aria-label': t('fam.ed.default') }, onChange: (v) => {
         if (v === null) { say(t('model.err.length')); return; }
-        change(FE.setParam(E.fam, p.key, { value: v }));
+        const r = FE.setParam(E.fam, p.key, { value: v });
+        change(r, r.ok ? { values: { ...E.values, [p.key]: r.fam.params.find((x) => x.key === p.key).value } } : {});   // what you change is what the preview shows
       } });
       if (p.formula) valIn.disabled = true;
       const shown = p.formula && Number.isFinite(driven[p.key]) ? (p.kind === 'length' ? L(driven[p.key]) : p.kind === 'yesno' ? t(driven[p.key] ? 'fam.yes' : 'fam.no') : formatNumber(driven[p.key])) : '';

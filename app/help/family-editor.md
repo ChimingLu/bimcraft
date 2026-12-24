@@ -12,11 +12,11 @@ Open a family (the project browser's **Families**, or {{ui:Build}} › {{ui:Fami
 
 Editing a starter family keeps your changes in this model only. Other models keep the starter as it is.
 
-Nothing in the model changes until you click {{ui:Save the family}}. The editor has its own undo and redo (the arrow buttons beside the name, or {{key:Mod+Z}} and {{key:Mod+Y}}); saving is one step in the model's undo.
+Nothing in the model changes until you click {{ui:Save the family}}. The editor has its own undo and redo (the arrow buttons beside the name, or {{key:Mod+Z}} and {{key:Mod+Y}}); saving is one step in the model's undo. {{ui:Cancel}} and {{key:Esc}} ask first when the family has changes that are not saved.
 
 ## Parameters
 
-The {{ui:Parameters}} tab lists the family's parameters: a name, a kind and a default. The kinds: **Length** (millimetres), **Angle** (degrees), **Number**, **Whole number**, **Yes / No**, **Pen** (1–16), and three that hold words instead of numbers: **Text**, **Material** (one of the project's materials) and **Fill** (a plan fill). Words are not used in formulas; they colour a solid (its **Material**), fill a symbol part, or print as `{Name}` inside a symbol's text. The **Per element** box makes a parameter something each placed element sets for itself instead of its size.
+The {{ui:Parameters}} tab lists the family's parameters: a name, a kind and a default. A default you change shows in the preview at once; the sizes the family already has keep their own values. The kinds: **Length** (millimetres), **Angle** (degrees), **Number**, **Whole number**, **Yes / No**, **Pen** (1–16), and three that hold words instead of numbers: **Text**, **Material** (one of the project's materials) and **Fill** (a plan fill). Words are not used in formulas; they colour a solid (its **Material**), fill a symbol part, or print as `{Name}` inside a symbol's text. The **Per element** box makes a parameter something each placed element sets for itself instead of its size.
 
 - A **formula** makes a parameter follow others, for example `Width / 30` or `if(Width > 1200, 2, 1)`. Lengths in formulas are millimeters, or write a unit: `3'`, `6in`, `50cm`.
 - Renaming a parameter renames it in every formula and field that uses it. A parameter still in use cannot be removed.

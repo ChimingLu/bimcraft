@@ -5763,6 +5763,8 @@
   "fam.ed.undo": "Undo in the editor (Ctrl+Z)",
   "fam.ed.redo": "Redo in the editor (Ctrl+Y)",
   "fam.ed.save": "Save the family",
+  "fam.ed.leave": "The changes to this family are not saved.",
+  "fam.ed.leave.stay": "Keep editing",
   "fam.ed.tab.params": "Parameters",
   "fam.ed.tab.solids": "Solids",
   "fam.ed.tab.booleans": "Booleans",

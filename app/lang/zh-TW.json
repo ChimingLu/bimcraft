@@ -4180,6 +4180,8 @@
   "fam.ed.undo": "在編輯器中復原 (Ctrl+Z)",
   "fam.ed.redo": "在編輯器中重做 (Ctrl+Y)",
   "fam.ed.save": "儲存族群",
+  "fam.ed.leave": "此族群的變更尚未儲存。",
+  "fam.ed.leave.stay": "繼續編輯",
   "fam.ed.tab.params": "參數",
   "fam.ed.tab.solids": "實體",
   "fam.ed.tab.booleans": "布林運算",
