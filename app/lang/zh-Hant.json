@@ -3397,7 +3397,7 @@
   },
   "frame.note.ifc-material": "不讀取模型中的材料：除非材料名稱為混凝土或木材，否則每個構件均視為鋼材。",
   "frame.note.plate-slabs": {
-    "other": "{n} 片混凝土樓板已以板元素納入分析，並與相接的樑、柱、牆共同作用。樓板自重已計入；其他樓板載重請加在樑上。"
+    "other": "{n} 片混凝土樓板已以板元素納入分析，並與相接的樑、柱、牆共同作用。樓板自重已計入；面層重量與活載請在「載重」加到樓板上。"
   },
   "frame.note.plate-walls": {
     "other": "{n} 道混凝土牆已以板元素納入分析，並扣除門、窗及 300 mm 以上的其他開口。"
@@ -3419,22 +3419,25 @@
     "other": "{n} 根柱立在樓板上，因此沒有自己的支承。"
   },
   "frame.note.plate-ground": {
-    "other": "{n} 片混凝土樓板下方沒有框架構件（位於地面上，或由未納入分析的構件承托）：已略去，重量也未計入。"
+    "other": "{n} 片混凝土樓板下方沒有框架構件（位於地面上，或由未納入分析的構件承托）：已略去，重量與載重也未計入。"
   },
   "frame.note.plate-skew": {
-    "other": "{n} 片混凝土樓板或牆與建築其他部分不成直角：已略去，重量也未計入。"
+    "other": "{n} 片混凝土樓板或牆與建築其他部分不成直角：已略去，重量與載重也未計入。"
   },
   "frame.note.plate-loose": {
-    "other": "{n} 片混凝土樓板或牆的支撐不足以站立（沒有構件承托，或會傾倒）：已略去，重量也未計入。"
+    "other": "{n} 片混凝土樓板或牆的支撐不足以站立（沒有構件承托，或會傾倒）：已略去，重量與載重也未計入。"
   },
   "frame.note.plate-many": {
-    "other": "建築太大，無法連同 {n} 片混凝土樓板與牆一起分析：已略去，重量也未計入。"
+    "other": "建築太大，無法連同 {n} 片混凝土樓板與牆一起分析：已略去，重量與載重也未計入。"
   },
   "frame.note.plate-other": {
-    "other": "{n} 片混凝土樓板或牆的形狀無法轉成板元素：已略去，重量也未計入。"
+    "other": "{n} 片混凝土樓板或牆的形狀無法轉成板元素：已略去，重量與載重也未計入。"
   },
   "frame.note.plate-mechanism": {
-    "other": "加入 {n} 片混凝土樓板與牆後，模型可自由移動，因此這是只有樑柱的結果，未計入其重量。"
+    "other": "加入 {n} 片混凝土樓板與牆後，模型可自由移動，因此這是只有樑柱的結果，未計入其重量與載重。"
+  },
+  "frame.note.plate-loads-off": {
+    "other": "{n} 個樓板載重未計入：其樓板未納入分析，或已不在模型中。"
   },
   "frame.ui.tab": "分析",
   "frame.ui.title": "框架分析",
@@ -3516,6 +3519,25 @@
   "frame.ui.load-end": "終點",
   "frame.ui.load-point": "{p} kN {dir}，位於 {a} mm 處",
   "frame.ui.load-node": "{p} kN {dir}",
+  "frame.ui.kind-area": "樓板上均布",
+  "frame.ui.unit-knm2": "kN/m²",
+  "frame.ui.load-area": "{q} kN/m² {dir}",
+  "frame.ui.load-sel-slab": {
+    "other": "正加入所選的 {n} 片樓板。"
+  },
+  "frame.ui.load-pick-slab": "請選取要施加載重的混凝土樓板，或直接加到全部樓板。",
+  "frame.ui.load-add-all": {
+    "other": "加到全部 {n} 片樓板"
+  },
+  "frame.ui.load-added-slab": {
+    "other": "已對 {n} 片樓板加入載重。"
+  },
+  "frame.ui.load-slabs": {
+    "other": "{n} 片樓板"
+  },
+  "frame.ui.col-slab": "樓板",
+  "frame.ui.slab-at": "{name}，頂面高程 {z} mm",
+  "frame.ui.slab-gone": "已不在模型中的樓板",
   "frame.ui.remove": "移除",
   "frame.ui.ends-of": "{name} 的端部：",
   "frame.ui.f-start": "起點",
@@ -3595,6 +3617,8 @@
   "frame.rep.kind": "種類",
   "frame.rep.self": "自重",
   "frame.rep.loads": "載重",
+  "frame.rep.slab-loads": "樓板上的均布載重（向下）",
+  "frame.rep.slab": "樓板",
   "frame.rep.combos": "組合",
   "frame.rep.combo": "組合",
   "frame.rep.factors": "係數",

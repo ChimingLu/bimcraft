@@ -101,6 +101,13 @@ export function mountAnalysisBim(host) {
       if (!s) return [];
       return host.selection().filter((k) => k < KEY_SPAN).map((k) => s.byId.get(k)?.gid).filter(Boolean);
     },
+    /** The model's concrete slabs, which can carry a load spread over them, and which of them are selected. */
+    slabs: () => {
+      const s = state();
+      if (!s) return { all: [], picked: [] };
+      const keys = new Set(host.selection());
+      return { all: s.slabs.map((x) => ({ id: x.id, label: t('frame.ui.slab-at', { name: x.ref, z: Math.round(x.z + x.t / 2) }) })), picked: s.slabs.filter((x) => keys.has(x.key)).map((x) => x.id) };
+    },
     member: (gid) => {
       const x = state()?.byGid.get(gid);
       if (x) return { label: x.name || x.gid, type: x.type, profile: x.sec.name, start: x.a, end: x.b };

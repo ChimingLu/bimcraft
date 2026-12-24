@@ -390,7 +390,7 @@ export function readFrameElements(W, api, mid) {
       const upward = Mel.Z[2] * (layered?.sense || 0), m = (run.from + run.to) / 2, z0 = Math.min(zA, zB), t = (run.to - run.from) * depth;
       const z = upward > 0.5 ? z0 + m * depth : upward < -0.5 ? z0 + (1 - m) * depth : (zA + zB) / 2;
       for (const o of openingsOf(id)) if (through(o.pts.map((q) => q[2]), z, t)) holes.push(o.upright ? o.loop : boxOf(o.pts));
-      slabs.push({ ...ref0, outline, ...(holes.length ? { holes } : {}), z, t });
+      slabs.push({ ...ref0, key: id, outline, ...(holes.length ? { holes } : {}), z, t });
       continue;
     }
     const L0 = prof.loops[0];
@@ -475,6 +475,37 @@ function freeTwist(members, at, plates, supports) {
     if (touches && !held) for (const k of line) { members[k].rel.i[3] = true; freed.add(members[k].i); freed.add(members[k].j); }
   });
   return freed;
+}
+
+/**
+ * Loads spread over slabs (kN/m², given by the slab's GlobalId) → one load on each plate of the slab, added to raw.cases (the same order as
+ * `cases`). A plate reaches to the lines its slab's edges were moved to, so the floor over a beam is loaded too; an opening is not.
+ *   → { rows: [{ case, slab, ref, z (its top), q, area (mm²) }], off: [the slabs' ids of the loads whose slab has no plates here] }
+ */
+function spreadOnSlabs(cases, raw, slabs) {
+  const rows = [], off = [], on = new Map();
+  if (!cases.some((c) => c.loads.some((l) => l.type === 'area'))) return { rows, off };
+  const at = new Map(raw.nodes.map((q) => [q.id, q]));
+  for (const p of raw.plates || []) {
+    const id = /^slab-(.*)\.p\d+$/.exec(p.id)?.[1];
+    if (id === undefined) continue;
+    const s = on.get(id) || { plates: [], area: 0 }, P = p.nodes.map((q) => at.get(q));
+    s.plates.push(p.id);
+    s.area += Math.abs(P.reduce((a, q, i) => { const r = P[(i + 1) % P.length]; return a + (q.x - P[0].x) * (r.y - P[0].y) - (r.x - P[0].x) * (q.y - P[0].y); }, 0)) / 2;
+    on.set(id, s);
+  }
+  cases.forEach((c, k) => {
+    const sum = new Map();
+    for (const l of c.loads) {
+      if (l.type !== 'area') continue;
+      const s = on.get(l.slab);
+      if (!s) { off.push(l.slab); continue; }
+      rows.push({ case: c.id, slab: l.slab, ref: slabs.get(l.slab).ref, z: slabs.get(l.slab).z + slabs.get(l.slab).t / 2, q: l.q, area: s.area });
+      sum.set(l.slab, (sum.get(l.slab) || 0) + l.q);
+    }
+    for (const [id, q] of sum) if (q) for (const plate of on.get(id).plates) raw.cases[k].loads.push({ type: 'area', plate, dir: 'Z', p: q / 1000 });   // kN/m² → N/mm²
+  });
+  return { rows, off };
 }
 
 /** The analytical model of the elements. */
@@ -601,6 +632,7 @@ export function frameOfElements(elements, analysis, { name = '', slabs = [], wal
   const cases = A.cases.map((c) => {
     const loads = [];
     for (const l of c.loads) {
+      if (l.type === 'area') continue;   // on slabs: below, once their plates are known
       if (l.type === 'node') { const at = moved(l.at), nd = nodes.find((x) => len(sub(x.p, at)) <= MERGE_TOL); if (nd) loads.push({ type: 'node', node: nd.id, F: l.F }); continue; }
       const list = parts.get(l.member);
       if (!list?.length) continue;
@@ -629,12 +661,16 @@ export function frameOfElements(elements, analysis, { name = '', slabs = [], wal
     if (c.skewBeams) notes.push({ key: 'frame.note.plate-skew-beams', n: c.skewBeams });
     if (nOnSlab) notes.push({ key: 'frame.note.plate-columns', n: nOnSlab });
   }
+  const slabLoads = spreadOnSlabs(A.cases, raw, new Map(slabs.map((s) => [s.id, s])));
+  const onGround = new Set((lay?.left || []).filter((x) => x.why === 'plate-ground').map((x) => x.id)), off = slabLoads.off.filter((id) => !onGround.has(id)).length;   // the ground takes what lies on it
   for (const [key, whys] of [['plate-ground', ['plate-ground']], ['plate-skew', ['plate-skew']], ['plate-loose', ['plate-loose']], ['plate-many', ['too-many']], ['plate-other', null]]) {
     const known = ['plate-ground', 'plate-skew', 'plate-loose', 'too-many'], mine = (lay?.left || []).filter((x) => (whys ? whys.includes(x.why) : !known.includes(x.why)));
     if (mine.length) notes.push({ key: 'frame.note.' + key, n: mine.length });
     if (key !== 'plate-ground') for (const x of mine) skipped.push({ id: x.id, why: x.why });
   }
+  if (off) notes.push({ key: 'frame.note.plate-loads-off', n: off });
   const { model, warnings } = cleanFrame(raw);
+  if (slabLoads.rows.length) model.slabLoads = slabLoads.rows;   // as they were given, for the report: the cases hold one load for each plate
   if (plated) { const by = new Map(members.map((m) => [m.id, m.span])); for (const m of model.members) if (by.get(m.id)) m.span = by.get(m.id); }
   notes.push({ key: 'frame.note.ifc-elements', n: elements.length });
   notes.push({ key: A.bases === 'pinned' ? 'frame.note.bases-pinned' : 'frame.note.bases-fixed', n: nBases });

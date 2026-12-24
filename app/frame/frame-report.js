@@ -92,7 +92,9 @@ export function reportTables(data, t, { notes = [], model = null } = {}) {
     T.push({ title: t('frame.rep.sections'), head: [t('frame.rep.section'), 'A (cm²)', 'Iy (cm⁴)', 'Iz (cm⁴)', 'J (cm⁴)', t('frame.rep.members')], numeric: [1, 2, 3, 4, 5],
       rows: model.sections.map((s) => [s.name, fmt(s.A / 100, 2), fmt(s.Iy / 1e4, 1), fmt(s.Iz / 1e4, 1), fmt(s.J / 1e4, 2), String(used.get(s.id) || 0)]) });
     T.push({ title: t('frame.rep.cases'), head: [t('frame.rep.case'), t('frame.rep.kind'), t('frame.rep.self'), t('frame.rep.loads')], numeric: [2, 3],
-      rows: model.cases.map((c) => [c.name, t('frame.kind.' + c.kind), c.selfWeight ? String(c.selfWeight) : '', String(c.loads.length)]) });
+      rows: model.cases.map((c) => [c.name, t('frame.kind.' + c.kind), c.selfWeight ? String(c.selfWeight) : '', String(c.loads.filter((l) => l.type !== 'area' || !model.slabLoads).length + (model.slabLoads || []).filter((l) => l.case === c.id).length)]) });
+    if (model.slabLoads) T.push({ title: t('frame.rep.slab-loads'), head: [t('frame.rep.case'), t('frame.rep.slab'), 'z (mm)', 'kN/m²', 'm²', 'kN'], numeric: [2, 3, 4, 5],
+      rows: model.slabLoads.map((l) => [model.cases.find((c) => c.id === l.case)?.name || l.case, l.ref, fmt(l.z, 0), fmt(-l.q, 3), fmt(l.area / 1e6, 2), fmt(-l.q * l.area / 1e6, 2)]) });
     if (model.combos.length) T.push({ title: t('frame.rep.combos'), head: [t('frame.rep.combo'), t('frame.rep.factors')], numeric: [],
       rows: model.combos.map((c) => [c.name, c.factors.map((f) => fmt(f.f, 2) + ' × ' + (model.cases.find((x) => x.id === f.case)?.name || f.case)).join(' + ')]) });
   }

@@ -17,6 +17,7 @@
  *     analyse() → { frame, sol }                                   frame = { model, parts, nodes, skipped, notes, warnings }
  *     selection() → [id]                                           selected drawn members that can carry loads
  *     member(id) → { label, type: beam|column|brace, profile, start, end } | null
+ *     slabs() → { all: [{ id, label }], picked: [id] }             (optional) slabs that can carry a load spread over them, and the selected ones
  *     select(id), print(text), download(name, data, type), fileName()
  *     show(frame, sol, key, { mode, scale }) → { max, scale }, hide()   results on the model
  *     settings: ['bases', 'beamEnds', 'braces']                    which assumption rules this app offers
@@ -103,6 +104,7 @@ export function cleanAnalysis(a) {
 function cleanLoad(l) {
   if (!l || typeof l !== 'object') return null;
   if (l.type === 'node') { const at = vec3(l.at), F = six(l.F); return at && F ? { type: 'node', at, F } : null; }
+  if (l.type === 'area') { const slab = txt(l.slab, 40), q = fin(l.q, -1e5, 1e5); return slab && q && l.dir === 'Z' ? { type: 'area', slab, dir: 'Z', q } : null; }   // kN/m² over a slab, up positive
   const member = txt(l.member, 40);
   if (!member || !LOAD_DIRS.includes(l.dir)) return null;
   if (l.type === 'udl') {
@@ -270,23 +272,28 @@ export function framePanel(host) {
   }
 
   function loadText(l) {
-    const v = l.type === 'udl' ? l.w : l.P / 1000;
+    const v = l.type === 'area' ? l.q : l.type === 'udl' ? l.w : l.P / 1000;
     const down = l.dir === 'Z' && v < 0;
     const dir = down ? t('frame.ui.dir-down') : t('frame.ui.dir-' + dirKey(l.dir));
     const mag = Number((down ? -v : v).toFixed(3));
+    if (l.type === 'area') return t('frame.ui.load-area', { q: mag, dir });
     if (l.type === 'udl') return t('frame.ui.load-udl', { w: mag, dir, range: l.a !== undefined || l.b !== undefined ? t('frame.ui.load-range', { a: Math.round(l.a ?? 0), b: l.b !== undefined ? Math.round(l.b) : t('frame.ui.load-end') }) : '' });
     return t('frame.ui.load-point', { p: mag, dir, a: Math.round(l.a) });
   }
 
   function loadsBlock() {
     const a = current();
-    const ids = host.selection();
+    const members = host.selection(), S = host.slabs?.() || { all: [], picked: [] };
+    // only slabs selected: the one load they can carry; back to the kind it was when members are selected again
+    if (S.picked.length && !members.length && form.kind !== 'area') { form.was = form.kind; form.kind = 'area'; }
+    else if ((members.length && form.was) || (form.kind === 'area' && !S.all.length)) { form.kind = form.was || 'udl'; form.was = ''; }
+    const area = form.kind === 'area', ids = area ? S.picked : members;
     if (!form.case || !a.cases.some((c) => c.id === form.case)) form.case = a.cases[0]?.id || '';
-    const unit = form.kind === 'udl' ? t('frame.ui.unit-knm') : t('frame.ui.unit-kn');
+    const unit = area ? t('frame.ui.unit-knm2') : form.kind === 'udl' ? t('frame.ui.unit-knm') : t('frame.ui.unit-kn');
     const input = (key, label) => field(label, el('input', { type: 'text', inputMode: 'decimal', className: C.input, value: form[key], oninput: (e) => { form[key] = e.target.value; }, 'data-fa-load': key }));
-    function add() {
+    function add(ids) {
       const v = Number(String(form.value).replace(',', '.'));
-      if (!ids.length) { host.print(t('frame.ui.load-none-selected')); return; }
+      if (!ids.length) { host.print(t(area ? 'frame.ui.load-pick-slab' : 'frame.ui.load-none-selected')); return; }
       if (!Number.isFinite(v) || v === 0) { host.print(t('frame.ui.load-bad-value')); return; }
       const dir = form.dir === 'down' ? 'Z' : form.dir, sign = form.dir === 'down' ? -1 : 1;
       const num = (s) => (String(s).trim() === '' ? null : Number(String(s).replace(',', '.')));
@@ -295,7 +302,8 @@ export function framePanel(host) {
       change(t('frame.ui.undo-load-add', { n: ids.length }), (x) => {
         const c = x.cases.find((q) => q.id === form.case);
         for (const id of ids) {
-          if (form.kind === 'udl') c.loads.push({ type: 'udl', member: id, dir, w: sign * v, ...(aa !== null ? { a: aa } : {}), ...(bb !== null ? { b: bb } : {}) });
+          if (area) c.loads.push({ type: 'area', slab: id, dir: 'Z', q: sign * v });
+          else if (form.kind === 'udl') c.loads.push({ type: 'udl', member: id, dir, w: sign * v, ...(aa !== null ? { a: aa } : {}), ...(bb !== null ? { b: bb } : {}) });
           else if (form.kind === 'point') c.loads.push({ type: 'point', member: id, dir, P: sign * v * 1000, a: aa ?? 0 });
           else {
             const m = host.member(id);
@@ -305,29 +313,45 @@ export function framePanel(host) {
           }
         }
       });
-      host.print(t('frame.ui.load-added', { n: ids.length }));
+      host.print(t(area ? 'frame.ui.load-added-slab' : 'frame.ui.load-added', { n: ids.length }));
     }
-    const kinds = ['udl', 'point', 'start', 'end'];
-    const dirs = form.kind === 'start' || form.kind === 'end' ? ['down', 'X', 'Y', 'Z'] : DIRS;
+    const kinds = ['udl', 'point', 'start', 'end', ...(S.all.length ? ['area'] : [])];
+    const dirs = area ? ['down', 'Z'] : form.kind === 'start' || form.kind === 'end' ? ['down', 'X', 'Y', 'Z'] : DIRS;
     if (!dirs.includes(form.dir)) form.dir = 'down';
     const listed = [];
-    for (const id of ids.slice(0, 20)) for (const c of a.cases) c.loads.forEach((l, i) => { if (l.member === id) listed.push({ c, l, i, id }); });
+    for (const id of ids.slice(0, 20)) for (const c of a.cases) c.loads.forEach((l, i) => { if ((area ? l.slab : l.member) === id) listed.push({ c, l, i, id }); });
+    const nameOf = (id) => (area ? S.all.find((s) => s.id === id)?.label : host.member(id)?.label) || id;
     return el('div', { className: C.block },
       head(t('frame.ui.h-loads')),
-      note(ids.length ? t('frame.ui.load-sel', { n: ids.length }) : t('frame.ui.load-pick')),
+      note(ids.length ? t(area ? 'frame.ui.load-sel-slab' : 'frame.ui.load-sel', { n: ids.length }) : t(area ? 'frame.ui.load-pick-slab' : 'frame.ui.load-pick')),
       el('div', { className: 'fa-row' },
         field(t('frame.ui.f-case'), sel(form.case, a.cases.map((c) => [c.id, c.name]), (v) => { form.case = v; }, { 'data-fa-load': 'case' })),
-        field(t('frame.ui.f-loadkind'), sel(form.kind, kinds.map((k) => [k, t('frame.ui.kind-' + k)]), (v) => { form.kind = v; rerender(); }, { 'data-fa-load': 'kind' })),
+        field(t('frame.ui.f-loadkind'), sel(form.kind, kinds.map((k) => [k, t('frame.ui.kind-' + k)]), (v) => { form.kind = v; form.was = ''; rerender(); }, { 'data-fa-load': 'kind' })),
         field(t('frame.ui.f-dir'), sel(form.dir, dirs.map((d) => [d, t('frame.ui.dir-' + dirKey(d))]), (v) => { form.dir = v; }, { 'data-fa-load': 'dir' })),
         input('value', t('frame.ui.f-value', { unit })),
         form.kind === 'udl' || form.kind === 'point' ? input('a', form.kind === 'udl' ? t('frame.ui.f-from') : t('frame.ui.f-at')) : null,
         form.kind === 'udl' ? input('b', t('frame.ui.f-to')) : null,
-        btn(t('frame.ui.load-add'), add, { 'data-fa-load-add': '', disabled: !ids.length })),
-      listed.length ? table([t('frame.ui.col-case'), t('frame.ui.col-member'), t('frame.ui.col-load'), ''], [], listed.map(({ c, l, i, id }) => el('tr', {},
-        td(c.name), td(host.member(id)?.label || id), td(loadText(l)),
+        btn(t('frame.ui.load-add'), () => add(ids), { 'data-fa-load-add': '', disabled: !ids.length }),
+        area ? btn(t('frame.ui.load-add-all', { n: S.all.length }), () => add(S.all.map((s) => s.id)), { 'data-fa-load-all': '' }) : null),
+      listed.length ? table([t('frame.ui.col-case'), t(area ? 'frame.ui.col-slab' : 'frame.ui.col-member'), t('frame.ui.col-load'), ''], [], listed.map(({ c, l, i, id }) => el('tr', {},
+        td(c.name), td(nameOf(id)), td(loadText(l)),
         el('td', {}, link(t('frame.ui.remove'), () => change(t('frame.ui.undo-load-remove'), (x) => { x.cases.find((q) => q.id === c.id).loads.splice(i, 1); })))))) : null,
+      slabLoads(a, S.all),
       nodeLoads(a),
       endsBlock(ids));
+  }
+  /** Loads spread over slabs: one row for each case and value, with the slabs that carry it, and a way to take them all off. */
+  function slabLoads(a, all) {
+    const rows = [], label = new Map(all.map((s) => [s.id, s.label]));
+    for (const c of a.cases) for (const l of c.loads) {
+      if (l.type !== 'area') continue;
+      const r = rows.find((x) => x.c === c && x.l.q === l.q);
+      if (r) r.on.push(l.slab); else rows.push({ c, l, on: [l.slab] });
+    }
+    if (!rows.length) return null;
+    return table([t('frame.ui.col-case'), t('frame.ui.col-slab'), t('frame.ui.col-load'), ''], [], rows.slice(0, 200).map(({ c, l, on }) => el('tr', {}, td(c.name),
+      td(on.length > 3 ? t('frame.ui.load-slabs', { n: on.length }) : on.map((id) => label.get(id) || t('frame.ui.slab-gone')).join(', ')), td(loadText(l)),
+      el('td', {}, link(t('frame.ui.remove'), () => change(t('frame.ui.undo-load-remove'), (x) => { const q = x.cases.find((y) => y.id === c.id); q.loads = q.loads.filter((y) => !(y.type === 'area' && y.q === l.q)); }), { 'data-fa-slab-remove': c.id })))), { 'data-fa-slab-loads': '' });
   }
   /** Loads at points (node loads), with a way to take them off. */
   function nodeLoads(a) {

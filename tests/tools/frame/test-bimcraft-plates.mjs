@@ -132,6 +132,43 @@ console.log('Openings');
   ok(s.sol.ok && rel(sumArea(s), 6000 * 5000 - 2000 * 1500) < 1e-9, 'a floor with a stair opening', (sumArea(s) / 1e6).toFixed(3) + ' m²');
 }
 
+console.log('Loads spread over slabs');
+{
+  const live = (...loads) => { const A = settings(); A.cases[1].loads = loads; A.combos = [{ id: 'U', name: '1.2D+1.6L', factors: [{ case: A.cases[0].id, f: 1.2 }, { case: A.cases[1].id, f: 1.6 }] }]; return A; };
+  const on = (slab, q) => ({ type: 'area', slab, dir: 'Z', q }), L = (r) => r.sol.results['case:' + r.A.cases[1].id];
+  // 3 kN/m² on a floor of 6 m × 5 m between two walls: 90 kN, and q L² / 8 = 13.5 kNm/m less one constant end moment
+  const two = [[slab('S', box(100, 5900, 0, 5000))], [wall('A', [0, 0], [0, 5000]), wall('B', [6000, 0], [6000, 5000])]], r = run([], ...two, live(on('S', -3)));
+  ok(r.sol.ok && rel(-L(r).applied[2], 90000) < 1e-9 && rel(L(r).reacted[2], 90000) < 1e-6, '3 kN/m² on 30 m²: 90 kN, all of it on the ground', String(L(r).reacted[2]));
+  const m = { ...r, R: L(r) }, c = xsOf(r).map((x) => slabMoment(m, x) / 5000 - 0.003 * x * (6000 - x) / 2);
+  ok((Math.max(...c) - Math.min(...c)) / 13500 < 0.002 && c[0] < 0, 'and the floor carries q L² / 8 = 13.5 kNm/m of it between its walls', c.map((v) => (v / 1000).toFixed(2)).join(' '));
+  const D = r.sol.results[r.key].reacted[2], U = r.sol.results['combo:U'].reacted[2];
+  ok(rel(U, 1.2 * D + 1.6 * 90000) < 1e-6 && rel(D, run([], ...two).R.reacted[2]) < 1e-9, 'the combination 1.2 D + 1.6 L has both, and the dead case is what it was', (U / 1000).toFixed(2) + ' kN');
+  // a load of the floor's own weight moves it as its own weight does
+  const own = run([...cols(), ...beams()], [floor()], [], live(on('S', -2400 * 9.80665 * 0.15 / 1000))), none = run([...cols(), ...beams()], [], []);
+  ok(rel(L(own).reacted[2], own.R.reacted[2] - none.R.reacted[2]) < 1e-6, 'a load as heavy as the floor puts as much on the ground as the floor');
+
+  // each floor its own load; two on one add up; an opening carries none
+  const els = [...cols(0, 3000), ...cols(3000, 6000), ...beams(2700), ...beams(5700)], fl = [slab('S1', box(150, 5850, 150, 4850), 2925, 150, { holes: [box(2000, 4000, 2000, 3500)] }), floor('S2', 5925)];
+  const f = run(els, fl, [], live(on('S1', -2), on('S1', -0.5), on('S2', -1.5)));
+  ok(rel(L(f).reacted[2], 2500 * (30 - 3) + 1500 * 30) < 1e-6, 'two floors, one with a stair opening of 3 m²: (2 + 0.5) × 27 + 1.5 × 30 = 112.5 kN', (L(f).reacted[2] / 1000).toFixed(3));
+  ok(f.m.cases[1].loads.length === f.plates.length && !(f.sol.warnings || []).length && f.m.slabLoads.length === 3 && rel(f.m.slabLoads[0].area, 27e6) < 1e-9, 'one load for each plate in the solver, three for the reader');
+  const T = FR.reportTables(FR.reportData(f.m, f.sol), (k, v) => k + (v ? JSON.stringify(v) : ''), { model: f.m }), tab = T.find((x) => x.title === 'frame.rep.slab-loads'), cs = T.find((x) => x.title === 'frame.rep.cases');
+  ok(cs.rows[1][3] === '3' && tab?.rows.length === 3 && rel(tab.rows.reduce((a, x) => a + Number(x[5]), 0), 112.5) < 1e-4 && tab.rows[0][2] === '3000', 'the report counts three loads and lists each with its slab, height, area and total', JSON.stringify([cs.rows, tab?.rows]));
+  const fs2 = FC.suggestFloors(f.m), w = FC.floorWeights(f.m, [{ id: f.A.cases[1].id, f: 0.25 }], fs2);
+  ok(rel(w.total, 0.25 * 112500) < 1e-9, 'a quarter of the live load as seismic weight: 28.1 kN on the floors', (w.total / 1000).toFixed(3));
+  const T30 = (q) => [Math.cos(0.5) * q[0] - Math.sin(0.5) * q[1] + 2.5e8, Math.sin(0.5) * q[0] + Math.cos(0.5) * q[1] + 2.65e9], tw = run([], [slab('S', two[0][0].outline.map(T30))], two[1].map((x) => ({ ...x, from: T30(x.from), to: T30(x.to) })), live(on('S', -3)));
+  ok(rel(L(tw).reacted[2], 90000) < 1e-6, 'the same 90 kN on a turned building far from the origin');
+
+  // a load whose slab is not in the analysis
+  const lost = run([...cols(), ...beams()], [slab('K', [[0, 0], [6000, 0], [5000, 5000], [0, 5000]])], [], live(on('K', -2), on('deleted', -2))), gr = run([...cols(), ...beams()], [slab('G', box(0, 6000, 0, 5000), -75)], [], live(on('G', -2)));
+  ok(lost.sol.ok && lost.note('plate-loads-off') === 2 && !lost.m.slabLoads && Math.abs(L(lost).applied[2]) < 1e-9, 'on a slab that was left out, or is gone from the model: said, and not counted');
+  ok(gr.sol.ok && gr.note('plate-loads-off') === undefined && gr.note('plate-ground') === 1, 'on a slab on the ground: the ground takes it, nothing is missing from the frame');
+
+  // the settings are untrusted
+  const clean = FPN.cleanAnalysis({ cases: [{ id: 'L', name: 'L', kind: 'live', loads: [on('S', -2), on('', -2), on('S', 0), on('S', 'x'), on('S', NaN), on('S', 1e9), { ...on('S', -2), dir: 'X' }, { type: 'area', plate: 'p', dir: 'Z', p: 1 }, { ...on('S', '-3'), extra: 1 }] }] });
+  ok(JSON.stringify(clean.cases[0].loads) === JSON.stringify([on('S', -2), on('S', -3)]), 'loads without a slab, a number or a way down are dropped when the settings are read', JSON.stringify(clean.cases[0].loads));
+}
+
 console.log('A beam or column cut by the plates\' nodes stays one member');
 {
   // the same steel floor beams with and without the slab: the checks see 6 m and 5 m spans, once each
@@ -226,6 +263,15 @@ console.log('From a model file');
   ok(x.sol.ok && !x.left && x.note('plate-walls') === 8 && x.note('plate-slabs') === 1 && x.note('plate-feet-fixed') === 4, 'in the analysis: all of them, the lower four on the ground', x.left || JSON.stringify(x.sol.error || ''));
   ok(rel(sumArea(x, 'wall'), wallArea) < 1e-6 && rel(sumArea(x, 'slab'), slabArea) < 1e-6 && rel(x.R.reacted[2], weight(r.elements, [slabArea * 150 * RHO], [wallArea * 200 * RHO])) < 1e-6, 'their areas and the weight on the ground, by hand', [sumArea(x, 'wall') / 1e6, sumArea(x, 'slab') / 1e6, x.R.reacted[2] / 1000].map((v) => v.toFixed(3)).join(' '));
 
+  // a load on the floor, kept in the file with the analysis' settings
+  const m2 = new IfcModel(W, api);
+  await m2.load(new TextEncoder().encode(NM.newBuilding({ name: 'H', levels: NM.stackLevels(3, 3000, (i) => 'Level ' + (i + 1)), fileName: 'h.ifc', now: new Date('2026-10-28T12:00:00Z') })));
+  const e2 = new IfcEditor(W, m2); draw(e2, OPS.snapshotModel(e2).levels);
+  const B = settings(), sid = AB.readFrameElements(W, e2.api, e2.mid).slabs[0].id; B.cases[1].loads = [{ type: 'area', slab: sid, dir: 'Z', q: -2 }];
+  e2.modelChange(AB.writeAnalysis(JSON.stringify(FPN.cleanAnalysis(B))));
+  const mid2 = api.OpenModel(e2.save(), { COORDINATE_TO_ORIGIN: false }), kept = AB.readAnalysis(W, api, mid2), z = AB.analyseIfc(W, api, mid2, kept);
+  ok(JSON.stringify(kept?.cases[1].loads) === JSON.stringify(B.cases[1].loads) && rel(z.sol.results['case:' + B.cases[1].id].reacted[2], 2000 * 28.5) < 1e-6, '2 kN/m² on the floor, saved in the IFC file and read back: 57 kN', JSON.stringify(kept?.cases));
+
   // a floor of layers: only the concrete is the plate, at its own height
   const layered = (sense, layers) => (text) => {
     const id = /#(\d+)=\s*IFCSLAB\(/.exec(text)[1], re = new RegExp('(IFCRELASSOCIATESMATERIAL\\([^;]*\\(#' + id + '\\),)#\\d+\\);'), top = Math.max(...[...text.matchAll(/^#(\d+)=/gm)].map((m) => +m[1]));
@@ -253,9 +299,33 @@ console.log('From a model file');
   ok(['1 concrete slab is in the analysis', '1 concrete wall is in the analysis', 'nothing of the frame under it', 'its foot is fixed', 'up to 500 mm long'].every((k) => a.includes(k)) && !/concrete slab is|concrete wall is|plates are up to/.test(b2), 'the Analysis panel says which slabs and walls are in, how their feet are held and what was left out', a.slice(0, 600));
 }
 {
-  const zh = lang('zh-Hant'), src = fs.readFileSync(path.join(BC, 'analysis-bim.js'), 'utf8'), keys = [...new Set([...src.matchAll(/'(?:frame\.note\.)?(plate-(?:slabs|walls|size|feet-fixed|feet-pinned|moved|skew-beams|columns|ground|skew|loose|many|other|mechanism))'/g)].map((m) => 'frame.note.' + m[1]))];
+  // the Loads block: slabs selected, or all of them
+  const { t } = await bl('i18n.js'), el = (tag, attrs, ...kids) => ({ tag, attrs: attrs || {}, kids: kids.flat(9).filter((x) => x !== null && x !== undefined) }), all = (x) => (x && x.kids ? [x, ...x.kids.flatMap(all)] : []), textOf = (x) => (x && x.kids ? x.kids.map(textOf).join(' ') : typeof x === 'string' ? x : '');
+  let A = settings(), picked = [], members = [], version = 1; const said = [];
+  const host = { el, t, cls: {}, version: () => version, analysis: () => A, setAnalysis: (label, next) => { A = FPN.cleanAnalysis(next); version++; return true; }, analyse: () => AB.analyseElements({ elements: [...cols(), ...beams()], slabs: [floor('S1'), floor('S2', 5925)], walls: [], skipped: [] }, A, {}),
+    selection: () => members, slabs: () => ({ all: [{ id: 'S1', label: 'Floor, top at 3000 mm' }, { id: 'S2', label: 'Floor, top at 6000 mm' }], picked }), member: (id) => ({ label: id, type: 'beam', profile: '', start: [0, 0, 0], end: [1, 0, 0] }), select() {}, print: (x) => said.push(x), download() {}, fileName: () => 't', show: () => ({ max: 0, scale: 0 }), hide() {} };
+  const panel = FPN.framePanel(host), nodes = () => panel.panel().flatMap(all), by = (k, v) => nodes().find((x) => k in x.attrs && (v === undefined || x.attrs[k] === v));
+  const pick = (key, v) => by('data-fa-load', key).attrs.onchange({ target: { value: v } }), type = (v) => by('data-fa-load', 'value').attrs.oninput({ target: { value: v } });
+  ok(by('data-fa-load', 'kind').kids.some((o) => o.attrs.value === 'area') && !by('data-fa-load-all'), 'the kinds of load have "Spread over a slab"');
+  pick('kind', 'area'); pick('case', A.cases[1].id); type('2,5');
+  ok(by('data-fa-load-add').attrs.disabled === true && /kN\/m²/.test(textOf({ kids: nodes().filter((x) => x.tag === 'label') })) && /all 2 slabs/i.test(textOf(by('data-fa-load-all'))), 'with no slab selected: its unit, and a button for all the slabs');
+  by('data-fa-load-all').attrs.onclick();
+  ok(JSON.stringify(A.cases[1].loads) === JSON.stringify(['S1', 'S2'].map((slab) => ({ type: 'area', slab, dir: 'Z', q: -2.5 }))) && !A.cases[0].loads.length && /2 slabs/.test(said.join()), '2,5 on all slabs of the live case: one load on each, down', JSON.stringify(A.cases));
+  const table = textOf(by('data-fa-slab-loads'));
+  ok(/Floor, top at 3000 mm, Floor, top at 6000 mm/.test(table) && /2\.5 kN\/m² down/i.test(table), 'listed in one row with both slabs', table);
+  type('1'); picked = ['S2']; pick('kind', 'udl'); by('data-fa-load-add').attrs.onclick();
+  ok(A.cases[1].loads.length === 3 && A.cases[1].loads[2].slab === 'S2' && A.cases[1].loads[2].q === -1, 'a slab selected alone: the load goes on that slab, whatever kind was chosen before');
+  picked = []; members = ['B1']; nodes();
+  ok(by('data-fa-load', 'kind').kids.find((o) => o.attrs.selected)?.attrs.value === 'udl', 'a beam selected next: the loads of a beam again');
+  by('data-fa-slab-remove').attrs.onclick();
+  ok(A.cases[1].loads.length === 1 && A.cases[1].loads[0].q === -1, 'Remove takes the row\'s loads off, and leaves the other', JSON.stringify(A.cases[1].loads));
+  const plain = FPN.framePanel({ ...host, slabs: undefined });
+  ok(!plain.panel().flatMap(all).some((x) => x.tag === 'option' && x.attrs.value === 'area'), 'an app that has no slabs does not offer it');
+}
+{
+  const zh = lang('zh-Hant'), src = fs.readFileSync(path.join(BC, 'analysis-bim.js'), 'utf8'), keys = [...new Set([...src.matchAll(/'(?:frame\.note\.)?(plate-(?:slabs|walls|size|feet-fixed|feet-pinned|moved|skew-beams|columns|ground|skew|loose|many|other|mechanism|loads-off))'/g)].map((m) => 'frame.note.' + m[1]))];
   const shape = (v) => (typeof v === 'string' ? v : v?.other);
-  ok(keys.length === 14 && keys.every((k) => /\{n\}/.test(shape(en[k])) && /\{n\}/.test(shape(zh[k]))), 'each of the 14 notes has its text in English and Traditional Chinese, with its number', keys.filter((k) => !shape(en[k]) || !shape(zh[k])).join(', ') || String(keys.length));
+  ok(keys.length === 15 && keys.every((k) => /\{n\}/.test(shape(en[k])) && /\{n\}/.test(shape(zh[k]))), 'each of the 15 notes has its text in English and Traditional Chinese, with its number', keys.filter((k) => !shape(en[k]) || !shape(zh[k])).join(', ') || String(keys.length));
 }
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
