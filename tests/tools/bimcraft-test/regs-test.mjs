@@ -358,6 +358,15 @@ export async function regsMode({ APP, ROOT, WebIFC, IfcModel, quiet }) {
   ok(wf(/^Roof/)[0].ok === null && wf(/^Windows/)[0].ok === null, 'roofs and windows carry no value yet: notes, never a pass');
   const thin = { ...types, good: { ...T([{ mat: 'batt insulation', t: 60, function: 'insulation' }]), name: 'good' } };
   ok(C.energyRows(esnap, pw, { typeOf: (k) => thin[k] || null, typeName: (t) => t.name, lambdaOf: lam }).find((r) => /Wall type good/.test(r.where)).ok === false, 'a 60 mm batt (R-9.7) in climate zone 5 fails');
+  {   // the materials named in Chinese, read as the add-on reads them
+    const EB = await import(path.join(APP, 'energy-bim.js')), lamOf = (n) => EB.materialRow(EB.LAMBDA, n)?.[1] ?? null, wordOf = (n) => EB.materialRow(EB.LAMBDA, n)?.[0] ?? '';
+    const both = (zh, en) => [zh, en].map((l) => JSON.stringify(C.insulationOf(T(l.map(([mat, t]) => ({ mat, t }))), lamOf, wordOf)));
+    const [z1, e1] = both([['木立柱', 140], ['岩棉', 140], ['擠塑板', 30], ['石膏板', 12.5]], [['wood studs', 140], ['rock wool', 140], ['xps', 30], ['gypsum', 12.5]]), [z2, e2] = both([['岩棉板', 50]], [['rock wool board', 50]]);
+    ok(z1 === e1 && JSON.parse(z1).cavity > 20 && JSON.parse(z1).cont > 5 && z2 === e2 && JSON.parse(z2).cavity === 0, 'insulation named in Chinese: 岩棉 in the cavity, 擠塑板 and 岩棉板 continuous, the R-values of the English names', [z1, e1, z2, e2].join(' '));
+    ok(C.insulationOf(T([{ mat: '木立柱', t: 140 }, { mat: '夾板', t: 12 }, { mat: '混凝土', t: 150 }]), lamOf, wordOf) === null, 'a Chinese wall with no insulation layer has no value');
+    const zt = { ...types, good: { ...T([{ mat: '岩棉', t: 140 }, { mat: '擠塑板', t: 30 }]), name: 'good' }, bare: { ...T([{ mat: '岩棉', t: 60 }]), name: 'bare' } }, zr = C.energyRows(esnap, pw, { typeOf: (k) => zt[k] || null, typeName: (t) => t.name, lambdaOf: lamOf, wordOf });
+    ok(zr.find((r) => /type good/.test(r.where)).ok === true && zr.find((r) => /type bare/.test(r.where)).ok === false, 'zone 5: 140 mm of 岩棉 with 30 mm of 擠塑板 meets the wall value, 60 mm of 岩棉 does not');
+  }
   ok(C.energyRows(esnap, pk, { typeOf: (k) => types[k], lambdaOf: lam }).every((r) => r.ok === null && /climate zone not given/.test(r.where)), 'no climate zone in the place criteria: notes only, nothing guessed');
 
   console.log('== REG.1c / REG.1d: pinned versions, the merged chain, the report as PDF');

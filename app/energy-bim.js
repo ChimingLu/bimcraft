@@ -18,7 +18,7 @@
  *   uValues(W, api, mid, ids, { lambdas }) → Map(id → { u, source: 'ifc' | 'layers' | 'default', set, shared, layers })
  *       'ifc': Pset_<Class>Common.ThermalTransmittance on the element or its type (any program's, or typed here);
  *       'layers': its material layers, R = Rsi + Σ d/λ + Rse (ISO 6946 surface resistances: sideways 0.13 / 0.04, upward
- *       0.10 / 0.04, downward 0.17 / 0.04) with λ per material typed (`lambdas`: name → W/mK) or from LAMBDA by keyword;
+ *       0.10 / 0.04, downward 0.17 / 0.04) with λ per material typed (`lambdas`: name → W/mK) or from LAMBDA by keyword (English, or Chinese by CHINESE);
  *       'default': DEFAULT_U by kind (typical new-build figures, labelled so).
  *   uOp(guid, value) → op: write ThermalTransmittance (IfcThermalTransmittanceMeasure) into the element's Pset_<Class>Common
  *       — the set it already reads from, so elements sharing that set change together ('' removes it). One undo step.
@@ -34,6 +34,7 @@
  */
 import { ModelWriter } from './model-write.js';
 import { ids, val, lengthUnitMm } from './ifc-util.js';
+import { norm, found } from './carbon-factors.js';
 
 export const RHO_C = 1.2 * 1005 / 3600;   // 0.335 Wh/m³K
 /** How far a ray from a room's surface looks for what bounds it (m): sideways and down, and up (a roof over an attic). */
@@ -47,6 +48,46 @@ export const LAMBDA = Object.freeze([
   ['aerated', 0.15], ['aac', 0.15], ['brick', 0.77], ['concrete', 1.4], ['screed', 1.15], ['block', 1.13], ['stone', 2.3], ['plasterboard', 0.25], ['plaster', 0.5], ['gypsum', 0.25],
   ['timber', 0.13], ['wood', 0.13], ['plywood', 0.13], ['osb', 0.13], ['clt', 0.13], ['steel', 50], ['aluminium', 160], ['aluminum', 160], ['glass', 1.0], ['gravel', 2.0], ['membrane', 0.2], ['bitumen', 0.2],
 ]);
+/** Chinese names, Traditional and Simplified, for the keywords above ('' = a material the table has no value for, though a shorter word in its name is one).
+ *  Found anywhere in the name, one single character only where a word ends (carbon-factors.js found). A word inside a longer one that is found does not
+ *  count (磚 in 地磚); of the rest the first here wins, as above: 輕鋼架內填岩棉 is rock wool, not steel. A Chinese name gets the value its English
+ *  name gets, so a model is worked out the same in either language. */
+export const CHINESE = Object.freeze([   // i18n-ignore-start: material keywords matched against names in the file
+  ['mineral wool', '礦棉|礦物棉|矿棉|矿物棉'],
+  ['glass wool', '玻璃棉|玻纖棉|玻璃纖維棉|玻纤棉|玻璃纤维棉'],
+  ['rock wool', '岩棉'],
+  ['insulation', '隔熱材|隔熱棉|隔熱層|隔熱板|隔音棉|吸音棉|保溫材|保溫棉|保溫層|保溫板|隔热材|隔热棉|隔热层|隔热板|保温材|保温棉|保温层|保温板'],
+  ['eps', '保麗龍|聚苯乙烯|聚苯板|保丽龙'],
+  ['xps', '擠塑板|擠塑聚苯|擠塑聚苯板|擠塑聚苯乙烯|挤塑板|挤塑聚苯|挤塑聚苯板|挤塑聚苯乙烯'],
+  ['polyurethane', '聚氨酯|聚胺酯|聚異氰脲酸酯|聚异氰脲酸酯'],
+  ['aerated', '加氣混凝土|氣泡混凝土|發泡混凝土|泡沫混凝土|加氣砌塊|加气混凝土|气泡混凝土|发泡混凝土|泡沫混凝土砌块|加气砌块|alc板'],
+  ['concrete', '混凝土|混凝土磚|混凝土空心磚|混凝土砌塊|混凝土砖|混凝土空心砖|混凝土砌块|砼'],
+  ['brick', '磚|磚牆|紅磚|砖|砖墙|红砖'],
+  ['screed', '砂漿|水泥砂漿|水泥粉光|水泥粉刷|找平層|整平層|砂浆|水泥砂浆|水泥抹灰|找平层'],
+  ['block', '砌塊|空心磚|砌块|空心砖'],
+  ['stone', '石材|大理石|花崗石|花崗岩|花岗石|花岗岩'],
+  ['plasterboard', '石膏板'],
+  ['plaster', '灰泥|粉刷|粉光|抹灰|灰漿|灰浆'],
+  ['gypsum', '石膏|石膏磚|石膏砖'],
+  ['wood', '木|木材|木骨|木立柱|木地板|木結構|集成材|角材|木龙骨|木结构'],
+  ['plywood', '夾板|膠合板|木心板|密集板|密度板|塑合板|粒片板|夹板|胶合板|木芯板|刨花板'],
+  ['osb', '定向纖維板|定向纤维板'],
+  ['steel', '鋼|鋼材|鋼板|鋼管|鋼骨|鋼構|鋼承板|鋼浪板|輕鋼架|钢|钢材|钢板|钢管|钢结构|轻钢龙骨'],
+  ['aluminium', '鋁|鋁材|鋁板|鋁合金|铝|铝材|铝板|铝合金'],
+  ['glass', '玻璃|玻璃磚|玻璃砖'],
+  ['gravel', '碎石|砂石|級配|礫石|卵石|级配|砾石'],
+  ['membrane', '防水膜|防水層|防水毯|防水布|防水塗料|聚氨酯防水|聚胺酯防水|防水层|防水卷材|防水涂料'],
+  ['bitumen', '瀝青|柏油|油毛氈|沥青|油毡'],
+  ['', '地磚|壁磚|面磚|瓷磚|磁磚|石英磚|木紋磚|拋光磚|馬賽克磚|地砖|墙砖|面砖|瓷砖|抛光砖|玻璃纖維|玻璃纤维'],
+].map(([word, said]) => Object.freeze([word, Object.freeze(said.split('|'))])));   // i18n-ignore-end
+/** The row a material's name finds in a table of [English keyword, value…] rows, or null: the first English keyword in the name, else its Chinese name's. */
+export function materialRow(table, name) {
+  const n = String(name || '').toLowerCase(), hit = table.find(([w]) => n.includes(w));
+  if (hit) return hit;
+  const hay = norm(name), said = CHINESE.flatMap(([word, list]) => list.filter((k) => found(k, hay)).map((k) => [word, k]));
+  const word = said.find(([, k]) => !said.some(([, x]) => x !== k && x.includes(k)))?.[0];
+  return (word && table.find(([w]) => w === word)) || null;
+}
 const SURFACE = { side: [0.13, 0.04], up: [0.10, 0.04], down: [0.17, 0.04] };
 const BOUND = /^IFC(WALL|WALLSTANDARDCASE|WALLELEMENTEDCASE|WINDOW|WINDOWSTANDARDCASE|DOOR|DOORSTANDARDCASE|SLAB|SLABSTANDARDCASE|SLABELEMENTEDCASE|ROOF|COVERING|CURTAINWALL|PLATE|PLATESTANDARDCASE|MEMBER|MEMBERSTANDARDCASE|COLUMN|COLUMNSTANDARDCASE|BEAM|BEAMSTANDARDCASE)$/;
 export const kindOf = (cls, slabType = '') => (/WINDOW/.test(cls) ? 'window' : /DOOR/.test(cls) ? 'door' : /ROOF/.test(cls) || /ROOF/.test(slabType) ? 'roof' : /SLAB|COVERING/.test(cls) ? 'floor' : /WALL|PLATE|MEMBER|COLUMN|BEAM/.test(cls) ? 'wall' : 'other');
@@ -178,7 +219,7 @@ export function gatherEnergy(W, api, mid, g, { spacing = 0.25, onProgress = null
 const lambdaOf = (name, typed) => {
   const k = String(name || '').trim().toLowerCase();
   if (typed && Number(typed[k]) > 0) return { lambda: Number(typed[k]), known: true, typed: true };
-  const hit = LAMBDA.find(([w]) => k.includes(w));
+  const hit = materialRow(LAMBDA, k);
   return hit ? { lambda: hit[1], known: true, typed: false } : { lambda: null, known: false, typed: false };
 };
 export function uValues(W, api, mid, idList, { lambdas = {} } = {}) {

@@ -56,9 +56,10 @@ export function energyBuilding({ layers = false, site = false } = {}) {
   const rel = (objs, ps) => add(`IFCRELDEFINESBYPROPERTIES(${guid()},${own},$,$,(${objs.join(',')}),${ps})`);
   if (!layers) rel([wS, wN, wW, wE], pset('Pset_WallCommon', [['ThermalTransmittance', '0.3']]));
   else {
-    const mat = (nm) => add(`IFCMATERIAL('${nm}',$,$)`);
+    const mat = (nm) => add(`IFCMATERIAL('${nm.replace(/[^\x20-\x7e]+/g, (x) => '\\X2\\' + [...x].map((c) => c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')).join('') + '\\X0\\')}',$,$)`);
+    const [m1, m2, m3] = Array.isArray(layers) ? layers : ['Brick', 'Mineral wool', 'Gypsum plaster'];
     const ly = (m, d) => add(`IFCMATERIALLAYER(${m},${d},$,$,$,$,$)`);
-    const set = add(`IFCMATERIALLAYERSET((${ly(mat('Brick'), '102.5')},${ly(mat('Mineral wool'), '100.')},${ly(mat('Gypsum plaster'), '13.')}),'Cavity wall',$)`);
+    const set = add(`IFCMATERIALLAYERSET((${ly(mat(m1), '102.5')},${ly(mat(m2), '100.')},${ly(mat(m3), '13.')}),'Cavity wall',$)`);
     const use = add(`IFCMATERIALLAYERSETUSAGE(${set},.AXIS2.,.POSITIVE.,0.,$)`);
     add(`IFCRELASSOCIATESMATERIAL(${guid()},${own},$,$,(${wS},${wN},${wW},${wE}),${use})`);
   }
@@ -113,6 +114,44 @@ export default async function energyPart({ APP, WebIFC, ok, near, saved, open })
   ok(w2.source === 'layers' && near(w2.u, hand, 1e-9) && near(w2.u, 0.313848, 1e-6) && w2.layers.length === 3, 'E2 by hand: brick 102.5 / mineral wool 100 / plaster 13 → U = 1 / (0.13 + 0.1331 + 2.8571 + 0.0260 + 0.04) = 0.3138', String(w2.u));
   const { u: u3 } = await run({ layers: true }, {}, { lambdas: { 'mineral wool': 0.032 } });
   ok(near([...u3.values()].find((x) => x.kind === 'wall').u, 1 / (0.13 + 0.1025 / 0.77 + 0.1 / 0.032 + 0.013 / 0.5 + 0.04), 1e-9), 'a typed λ (the maker\'s 0.032 for the wool) is used instead of the typical one');
+
+  // ---- E2 with the materials named in Chinese
+  const wallOf = (m) => [...m.values()].find((x) => x.kind === 'wall');
+  for (const names of [['紅磚', '岩棉', '石膏灰泥'], ['砖墙', '玻璃棉', '抹灰']]) {
+    const z = wallOf((await run({ layers: names })).u);
+    ok(z.source === 'layers' && near(z.u, hand, 1e-9) && z.layers.map((x) => x.name).join() === names.join(), 'E2 with ' + names.join(' / ') + ': the same U as brick / mineral wool / plaster', JSON.stringify(z));
+  }
+  const tile = wallOf((await run({ layers: ['磁磚', '岩棉', '灰泥'] })).u), typed = wallOf((await run({ layers: ['磁磚', '岩棉', '灰泥'] }, {}, { lambdas: { 磁磚: 1.3 } })).u);
+  ok(tile.source === 'default' && tile.layers.map((x) => x.known).join() === 'false,true,true' && typed.source === 'layers' && near(typed.u, 1 / (0.13 + 0.1025 / 1.3 + 0.1 / 0.035 + 0.013 / 0.5 + 0.04), 1e-9),
+    'a tile (磁磚) is not brick: not known, as "Tile" is not, until its λ is typed', JSON.stringify([tile, typed]));
+  {
+    const fs = await import('node:fs'), CF = await import(path.join(APP, 'carbon-factors.js')), EP = await import(path.join(APP, 'energy-ep.js'));
+    const word = (n) => E.materialRow(E.LAMBDA, n)?.[0] ?? null, lam = (n) => E.materialRow(E.LAMBDA, n)?.[1] ?? null, words = E.CHINESE.flatMap(([, list]) => list);
+    const is = (list) => list.filter(([n, w]) => word(n) !== w).map(([n, w]) => n + ': ' + word(n) + ', not ' + w).join('; ');
+    ok(E.LAMBDA.map((r) => r[0]).join() === EP.EP_THERMAL.map((r) => r[0]).join() && E.CHINESE.every(([w]) => !w || E.LAMBDA.some((r) => r[0] === w)) && new Set(words).size === words.length && words.every((k) => CF.norm(k) === k),
+      'the conductivity and the density tables have the same keywords, every Chinese word stands for one of them, and none stands in two rows');
+    let e = is([['鋼筋混凝土', 'concrete'], ['加氣混凝土砌塊', 'aerated'], ['ALC板 100mm', 'aerated'], ['1:3水泥砂漿粉光', 'screed'], ['聚氨酯防水塗料', 'membrane'], ['擠塑聚苯板', 'xps'], ['EPS保溫板', 'eps'], ['玻璃纖維棉', 'glass wool'], ['玻璃纖維', null], ['玻璃磚', 'glass'],
+      ['矽酸鈣板', null], ['鋁複合板', null], ['彩鋼夾芯板', null], ['空氣層', null], ['水泥板', null]]);
+    ok(!e, 'a word inside a longer one does not count: 加氣混凝土 is not concrete, 玻璃纖維 not glass; what the table has no value for stays unknown', e);
+    e = is([['輕鋼架內填岩棉', 'rock wool'], ['木龙骨内填岩棉', 'rock wool'], ['木立柱＋玻璃棉', 'glass wool'], ['混凝土 15cm＋保溫板', 'insulation'], ['Steel stud, rock wool', 'rock wool'], ['Concrete block', 'concrete']]);
+    ok(!e, 'two materials in one name: the first of the table, in Chinese as in English (輕鋼架內填岩棉 is rock wool, not steel)', e);
+    const read = (l) => JSON.parse(fs.readFileSync(path.join(APP, 'lang', l + '.json'), 'utf8')), en = read('en'), wrong = [];
+    const keys = Object.keys(en).filter((k) => /^model\.mat\./.test(k) && k !== 'model.mat.render');   // "Render" is not in the table; 粉刷 is plaster
+    for (const l of ['zh-Hant', 'zh-TW', 'zh-Hans']) { const z = read(l); for (const k of keys) if (z[k] && lam(z[k]) !== lam(en[k])) wrong.push(l + ' ' + z[k] + ': ' + lam(z[k]) + ', not ' + lam(en[k])); }
+    ok(keys.length > 10 && !wrong.length, 'every building material the app writes in Chinese has the conductivity of its English name', wrong.join('; '));
+    // a wall type of one's own, its materials named in either language
+    const NM = await import(path.join(APP, 'new-model.js')), OPS = await import(path.join(APP, 'model-ops.js'));
+    const drawn = async (mats) => {
+      const d = await open(NM.newBuilding({ name: 'H', levels: NM.stackLevels(2, 3000, (i) => 'Level ' + (i + 1)), fileName: 'h.ifc', now: new Date('2026-10-28T12:00:00Z') })), lv = OPS.snapshotModel(d).levels;
+      const made = [['finish', 15], ['structure', 150], ['insulation', 50], ['finish', 12.5]].map(([f, t], i) => ({ mat: mats[i], t, function: f, core: f === 'structure' }));
+      d.modelChange(OPS.saveWallAssembly({ key: 'wall-own', name: 'Own wall', exterior: true, layers: made }));
+      d.modelChange(OPS.drawWalls({ storey: lv[0].guid, segs: [{ a: [0, 0], b: [8000, 0] }], typeKey: 'wall-own', topLevel: lv[1].guid, extSide: 'right' }));
+      const id = [...['IFCWALL', 'IFCWALLSTANDARDCASE'].flatMap((c) => { const v = d.api.GetLineIDsWithType(d.mid, WebIFC[c]); return Array.from({ length: v.size() }, (_, k) => v.get(k)); })];
+      return E.uValues(WebIFC, d.api, d.mid, id).get(id[0]);
+    };
+    const zw = await drawn(['水泥砂漿', '鋼筋混凝土', '保溫板', '石膏板']), ew = await drawn(['Screed', 'Concrete', 'Insulation', 'Plasterboard']);
+    ok(zw.source === 'layers' && near(zw.u, 1 / (0.13 + 0.015 / 1.15 + 0.15 / 1.4 + 0.05 / 0.035 + 0.0125 / 0.25 + 0.04), 1e-6) && near(zw.u, ew.u, 1e-9) && zw.layers.some((x) => x.name === '鋼筋混凝土'), 'a wall type of one\'s own with Chinese materials, drawn and read back: U by hand, the same as with English names', JSON.stringify([zw, ew.u]));
+  }
 
   // ---- a typed U written into the IFC: the shared set changes for all four walls; one undo step
   const wallGuid = (() => { for (const id of ed.api.GetLineIDsWithType(ed.mid, WebIFC.IFCWALL) ?? []) { const l = ed.api.GetLine(ed.mid, id, false); if (l.Name?.value === 'Wall N') return l.GlobalId.value; } return null; })();

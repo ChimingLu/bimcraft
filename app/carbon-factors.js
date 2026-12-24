@@ -183,7 +183,8 @@ function wordRe(kw) {
   }
   return re;
 }
-const found = (kw, hay) => hay.includes(kw) && wordRe(kw).test(hay);
+/** Whether a keyword stands in a name, both as norm gives them. */
+export const found = (kw, hay) => hay.includes(kw) && wordRe(kw).test(hay);
 
 /** A keyword that was found, against the best so far: the longest wins, the first of two as long. In a name with other letters than a–z, a starter row's
  *  word in those letters gives way to a row of the person's own that is as long, or that a–z found there (a "c30" of theirs in C30混凝土: it is what

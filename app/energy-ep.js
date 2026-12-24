@@ -22,21 +22,22 @@
  *   compareDesign(ep, ours, zoneOf) → rows [{ room, name, ep: { heating, cooling }, ours: { heating, cooling }, dHeating, dCooling }]  (ratios)
  *   problemsEp(cmp, err)  → Problems in the shared shape, source `bimcraft.energy.ep` (rule 29)
  */
-import { INPUTS, gatherEnergy, uValues, loads } from './energy-bim.js';
+import { INPUTS, gatherEnergy, uValues, loads, materialRow } from './energy-bim.js';
 import { gatherRooms } from './daylight-bim.js';
 import { siteOf } from './daylight-bim-sky.js';
 
 export const EP_VERSION = '26.2.0';
 /** The words the help may use for the engine; the name is DOE's (clause 4 of its licence): "EnergyPlus version X", never in marketing without consent. */
 export const EP_NAME = 'EnergyPlus version ' + EP_VERSION;
-/** Density (kg/m³) and specific heat (J/kgK) by a keyword in the material's name: typical published values; the first keyword found wins. */
+/** Density (kg/m³) and specific heat (J/kgK) by a keyword in the material's name: typical published values; the first keyword found wins
+ *  (a Chinese name: the keyword it stands for, energy-bim.js CHINESE). */
 export const EP_THERMAL = Object.freeze([
   ['mineral wool', 30, 840], ['glass wool', 20, 840], ['rock wool', 60, 840], ['insulation', 30, 1030], ['eps', 20, 1450], ['xps', 35, 1450], ['pir', 30, 1400], ['pur', 30, 1400], ['polyurethane', 30, 1400],   // i18n-ignore: material keywords matched against names in the file
   ['aerated', 600, 1000], ['aac', 600, 1000], ['brick', 1800, 840], ['concrete', 2300, 880], ['screed', 2000, 840], ['block', 1400, 840], ['stone', 2600, 840], ['plasterboard', 900, 1000], ['plaster', 1300, 840], ['gypsum', 900, 1000],
   ['timber', 500, 1600], ['wood', 500, 1600], ['plywood', 600, 1600], ['osb', 600, 1700], ['clt', 470, 1600], ['steel', 7800, 450], ['aluminium', 2700, 900], ['aluminum', 2700, 900], ['glass', 2500, 750], ['gravel', 1800, 840], ['membrane', 1100, 1000], ['bitumen', 1100, 1000],
 ]);
 export const EP_DEFAULT_THERMAL = Object.freeze({ density: 1500, cp: 900 });
-const thermalOf = (name) => { const n = String(name || '').toLowerCase(); const k = EP_THERMAL.find(([w]) => n.includes(w)); return k ? { density: k[1], cp: k[2] } : EP_DEFAULT_THERMAL; };
+const thermalOf = (name) => { const k = materialRow(EP_THERMAL, name); return k ? { density: k[1], cp: k[2] } : EP_DEFAULT_THERMAL; };
 
 const f = (x, d = 4) => (Number.isFinite(x) ? (Math.round(x * 10 ** d) / 10 ** d).toString() : '0');
 const obj = (type, fields) => type + ',\n' + fields.map((v, i) => '  ' + String(v ?? '') + (i === fields.length - 1 ? ';' : ',')).join('\n') + '\n';

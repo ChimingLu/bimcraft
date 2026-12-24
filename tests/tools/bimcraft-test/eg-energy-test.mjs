@@ -55,6 +55,9 @@ export async function epMode({ APP, ROOT, WebIFC, IfcModel, quiet }) {
   ok(lm.notes.includes('ep.note.layers') && /\nMaterial,\s*\n/.test(lm.text) && !/\nMaterial,\s*\n/.test(lf.text), 'mass: walls with known layers are written layer by layer (Material, with density and specific heat); without it, no-mass');
   const mats = (lm.text.match(/\nMaterial,\s*\n[^;]*;/g) || []).map((m) => m.replace(/\s+/g, '').split(','));
   ok(mats.length >= 2 && mats.every((m) => [3, 4, 5, 6].every((i) => Number(m[i]) > 0)), 'each layer has a thickness, conductivity, density and specific heat above 0', JSON.stringify(mats.slice(0, 2)));
+  const zed = await open(energyBuilding({ layers: ['紅磚', '岩棉', '石膏灰泥'], site: true })), eng = await open(energyBuilding({ layers: ['Brick', 'Rock wool', 'Gypsum plaster'], site: true }));
+  const figures = (d) => (EP.prepareModel(WebIFC, d.api, d.mid, { name: 'E1 layers', mass: true }).text.match(/\nMaterial,\s*\n[^;]*;/g) || []).map((m) => m.replace(/\s+/g, '').split(',').slice(3, 7).join(' '));
+  ok(figures(zed).length === 3 && figures(zed).join() === figures(eng).join(), 'layers named in Chinese are written with the conductivity, density and specific heat of their English names', JSON.stringify([figures(zed), figures(eng)]));
   ok(EP.EP_THERMAL.every(([k, rho, cp]) => rho > 0 && cp > 0) && EP.EP_NAME === 'EnergyPlus version 26.2.0', 'thermal table sane; the engine is named "EnergyPlus version 26.2.0" (clause 4)');
 
   // the showcase house

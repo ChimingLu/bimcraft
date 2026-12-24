@@ -512,7 +512,7 @@ export const ceilingJoistRows = (framings, profile, o = {}) => roofSpanRows(fram
 // is met by the layers. Roofs and windows carry no insulation or U-factor in the model: each gets a note row ("no value"), never a pass.
 // ---------------------------------------------------------------------------------------------------------------------------------------
 const SI_TO_IP_R = 5.678263;
-const CONT_INS = /rigid|foam|board|xps|eps|\bpir\b|polyiso|continuous|\bci\b/i;
+const CONT_INS = /rigid|foam|board|xps|eps|\bpir\b|polyiso|continuous|\bci\b|硬質|硬质|發泡|发泡|泡沫|板|連續|连续/i;   // i18n-ignore: words of material names in the file
 const IS_INS = /insulat|batt|wool|cellulose|foam|xps|eps|\bpir\b|polyiso/i;
 /** The IECC climate-zone key (the energy table's) for a pack's criteria text, or null. */
 export function climateZoneKey(text) {
@@ -529,25 +529,27 @@ export function climateZoneKey(text) {
 export function wallOptions(cell) {
   return String(cell || '').split(/\s+or\s+/i).map((o) => { const m = /^(\d+(?:\.\d+)?)(?:&(\d+(?:\.\d+)?)ci)?$/i.exec(o.trim()); return m ? { cavity: +m[1], cont: m[2] ? +m[2] : 0 } : null; }).filter(Boolean);
 }
-/** A wall type's insulation: { cavity, cont } in R-IP, or null when no layer is insulation (or has no known conductivity). */
-export function insulationOf(type, lambdaOf) {
+/** A wall type's insulation: { cavity, cont } in R-IP, or null when no layer is insulation (or has no known conductivity).
+ *  wordOf(name) → the English keyword a name in another language stands for (岩棉 → rock wool), read beside the name. */
+export function insulationOf(type, lambdaOf, wordOf = () => '') {
   if (!type?.layers) return null;
   let cavity = 0, cont = 0, any = false;
   for (const l of type.layers) {
-    if (!(l.function === 'insulation' || IS_INS.test(String(l.mat || '')))) continue;
-    const lam = lambdaOf(String(l.mat || ''));
+    const mat = String(l.mat || ''), said = mat + ' ' + wordOf(mat);
+    if (!(l.function === 'insulation' || IS_INS.test(said))) continue;
+    const lam = lambdaOf(mat);
     if (!(lam > 0) || !(l.t > 0)) continue;
     any = true;
     const r = l.t / 1000 / lam * SI_TO_IP_R;
-    if (CONT_INS.test(String(l.mat || ''))) cont += r; else cavity += r;
+    if (CONT_INS.test(said)) cont += r; else cavity += r;
   }
   return any ? { cavity, cont } : null;
 }
 /**
- * snap = model snapshot (walls with typeKey, openings, derived.roofs); typeOf(key) → the wall type; lambdaOf(name) → W/mK.
+ * snap = model snapshot (walls with typeKey, openings, derived.roofs); typeOf(key) → the wall type; lambdaOf(name) → W/mK; wordOf as insulationOf.
  * Rows: one per exterior wall TYPE in use (where = the type's name and how many walls), one note for the roofs, one for the windows.
  */
-export function energyRows(snap, profile, { typeOf, typeName = (t) => t.key, lambdaOf = () => null } = {}) {
+export function energyRows(snap, profile, { typeOf, typeName = (t) => t.key, lambdaOf = () => null, wordOf } = {}) {
   if (!profile || !snap) return [];
   const rw = profile.rule('energy.wall.r.min'), rr = profile.rule('energy.roof.r.min'), ru = profile.rule('energy.window.u.max');
   if (!rw && !rr && !ru) return [];
@@ -565,7 +567,7 @@ export function energyRows(snap, profile, { typeOf, typeName = (t) => t.key, lam
     const opts = wallOptions(cells.wood_wall_r), byType = new Map();
     for (const w of walls) { const a = byType.get(w.typeKey) || { n: 0, ref: w.guid || '' }; a.n++; byType.set(w.typeKey, a); }
     for (const [key, a] of byType) {
-      const type = typeOf(key), ins = insulationOf(type, lambdaOf), where = 'Wall type ' + typeName(type) + ' (' + a.n + (a.n === 1 ? ' wall)' : ' walls)');
+      const type = typeOf(key), ins = insulationOf(type, lambdaOf, wordOf), where = 'Wall type ' + typeName(type) + ' (' + a.n + (a.n === 1 ? ' wall)' : ' walls)');
       const need = opts.length ? Math.min(...opts.map((o) => o.cavity + o.cont)) : 0;
       const rule = { ...rw, value: need, clause };
       if (!opts.length || !ins) { out.push(note(rule, where, a.ref)); continue; }

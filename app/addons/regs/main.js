@@ -33,7 +33,7 @@ import { parseMarkdown } from '../../doc-template.js';
 import { docPdf } from '../../doc-pdf.js';
 import { wallTypes, typeName } from '../../model-walls.js';
 import { readDerived } from '../../model-slabs.js';
-import { LAMBDA } from '../../energy-bim.js';   // keyword → conductivity, for the energy rows
+import { LAMBDA, materialRow } from '../../energy-bim.js';   // a material's name → its keyword and conductivity, for the energy rows
 import { readDevices } from '../../res-elec.js';   // tier 3: outlets, lights and alarms the electrical tools placed
 import { readFoundations, foundationParams, loadsOn } from '../../res-foundation.js';   // tier 3: footings and slabs
 import { readFraming, LUMBER_PSET } from '../../res-framing.js';   // tier 3: wall studs and headers
@@ -93,7 +93,7 @@ export async function activate(api) {
     ...foundRows(foundations(), prof, { levelName }), ...framingRows(framings().filter((f) => f.kind === 'wall'), snap, loops, prof, { levelName }),
     ...joistRows(framings().filter((f) => f.kind === 'floor'), prof, { levelName, tji: tjiForRules() }),
     ...rafterRows(framings().filter((f) => f.kind === 'roof'), prof, { levelName }), ...ceilingJoistRows(framings().filter((f) => f.kind === 'roof'), prof, { levelName }),
-    ...energyRows(snap, prof, { typeOf: (k) => typesByKey().get(k) || null, typeName, lambdaOf: (name) => { const k = name.toLowerCase(); return (LAMBDA.find(([kw]) => k.includes(kw)) || [])[1] ?? null; } })];
+    ...energyRows(snap, prof, { typeOf: (k) => typesByKey().get(k) || null, typeName, lambdaOf: (name) => materialRow(LAMBDA, name)?.[1] ?? null, wordOf: (name) => materialRow(LAMBDA, name)?.[0] ?? '' })];
 
   // ---- what the app asks (rules-hook.js): the stair limits are applied by active.js; the rest is asked for, for every ticked pack
   const provider = {
