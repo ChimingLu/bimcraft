@@ -524,6 +524,33 @@ export function diagram(prep, R, m, n = 20) {
   return out;
 }
 
+/**
+ * A member that only the nodes of plates cut (`span` on the model member: { id, L, pieces: [{ k, s0 }] }, the same object on each piece)
+ * bends as one: its deflection off the chord of the whole span → { value, x (from this piece's start), L }; null for a member of its own.
+ */
+const spanCache = new WeakMap();
+export function spanDeflection(prep, R, m) {
+  const span = prep.model?.members[m]?.span;
+  if (!span) return null;
+  if (!spanCache.has(R)) spanCache.set(R, new Map());
+  const seen = spanCache.get(R);
+  if (!seen.has(span)) {
+    const P = span.pieces.flatMap(({ k, s0 }) => { const d = diagram(prep, R, k, 8); return d.x.map((x, i) => [s0 + x, d.dy[i], d.dz[i]]); });
+    const a = P[0], b = P[P.length - 1];
+    let value = 0, x = 0;
+    for (const p of P) { const f = (p[0] - a[0]) / (b[0] - a[0] || 1), r = Math.hypot(p[1] - a[1] - f * (b[1] - a[1]), p[2] - a[2] - f * (b[2] - a[2])); if (r > value) { value = r; x = p[0]; } }
+    seen.set(span, { value, x });
+  }
+  const { value, x } = seen.get(span);
+  return { value, x: x - span.pieces.find((q) => q.k === m).s0, L: span.L };
+}
+/** One row for each member as it was before plate nodes cut it: of the pieces of a span, the one with the largest `of(row)`. rows carry `span` (its id). */
+export function onePerSpan(rows, of = (r) => r.util ?? -1) {
+  const best = new Map();
+  for (const r of rows) if (r.span && !(best.has(r.span) && of(best.get(r.span)) >= of(r))) best.set(r.span, r);
+  return best.size ? rows.filter((r) => !r.span || best.get(r.span) === r) : rows;
+}
+
 /** Largest and smallest of each action along a member, and its largest deflection off the chord. */
 export function memberExtremes(prep, R, m, n = 40) {
   const d = diagram(prep, R, m, n);
@@ -533,6 +560,8 @@ export function memberExtremes(prep, R, m, n = 40) {
     d[key].forEach((v, k) => { if (v > max) { max = v; xMax = d.x[k]; } if (v < min) { min = v; xMin = d.x[k]; } });
     ext[key] = { max, min, xMax, xMin, abs: Math.max(Math.abs(max), Math.abs(min)) };
   }
+  const s = spanDeflection(prep, R, m);
+  if (s) { ext.defl = { value: s.value, x: s.x, ratio: s.value > 1e-12 ? s.L / s.value : Infinity }; return ext; }
   let v = 0, xv = 0;
   d.rel.forEach((r, k) => { if (r > v) { v = r; xv = d.x[k]; } });
   const L = prep.mem[m].ax.L;

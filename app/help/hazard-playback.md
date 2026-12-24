@@ -26,7 +26,7 @@ A shear building: a mass per floor (footprint × kilograms per square metre, whi
 
 ## Floor stiffness from the Analysis frame
 
-For an earthquake or for wind sway, choose **The Analysis frame** as the source of the stiffness instead of typing a period. Each floor is pushed sideways in turn, the frame (beams, columns, bracing, slabs) is solved, and the floors' stiffness with everything working together drives the run. The weight is the members' own plus the floor load per square metre you set on each floor's plan box. The real first period is shown. It is elastic: nothing yields, and torsion is not modelled. For wind, the storey forces are still the assumed ones above (a power-law profile, your gust factor and the fixed pressure coefficients, not a wind code); only the sway comes from the frame, by solving the frame's full stiffness matrix against those forces. The model needs an IFC with a frame the Analysis tab can read.
+For an earthquake or for wind sway, choose **The Analysis frame** as the source of the stiffness instead of typing a period. Each floor is pushed sideways in turn, the frame (beams, columns and bracing, without slabs and walls) is solved, and the floors' stiffness with everything working together drives the run. The weight is the members' own plus the floor load per square metre you set on each floor's plan box. The real first period is shown. It is elastic: nothing yields, and torsion is not modelled. For wind, the storey forces are still the assumed ones above (a power-law profile, your gust factor and the fixed pressure coefficients, not a wind code); only the sway comes from the frame, by solving the frame's full stiffness matrix against those forces. The model needs an IFC with a frame the Analysis tab can read.
 
 ## Units
 

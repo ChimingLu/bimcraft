@@ -22,7 +22,7 @@
  *   utilRamp(u) → [r, g, b] (0–1): the colour a member gets in the view for its utilisation
  *   designTables(result, t) → report tables (summary, clauses, assumptions, per-member checks of the governing set)
  */
-import { diagram } from './frame-solve.js';
+import { diagram, spanDeflection, onePerSpan } from './frame-solve.js';
 import { cleanNA } from './frame-combos.js';
 import * as AISC from './frame-design-aisc.js';
 import * as EN from './frame-design-en.js';
@@ -104,20 +104,22 @@ const maxAbs = (a) => a.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
 function memberSetup(model, prep, k, design, E, G) {
   const m = model.members[k];
   const sec = model.sections.find((s) => s.id === m.section);
-  const ov = design.overrides[m.id] || {};
-  const base = { id: m.id, ref: m.from?.ref || '', section: sec?.name || m.section };
+  const ov = design.overrides[m.span?.id ?? m.id] || {};
+  const base = { id: m.span?.id ?? m.id, ...(m.span ? { span: m.span.id } : {}), ref: m.from?.ref || '', section: sec?.name || m.section };
   const shape = shapeOf(sec);
   if (!shape) return { ...base, skip: 'no-shape' };
   if (shape.welded) return { ...base, skip: 'welded' };
   const grade = ov.grade || design.grade;
   const g = gradeProps(design.code, grade, Math.max(shape.tf, shape.tw));
   if (!g) return { ...base, skip: 'no-grade' };
-  const L = prep.mem[k].ax.L;
+  // a piece between plate nodes: the lengths are those of its whole span (the plates are not counted as bracing), the forces its own
+  const own = prep.mem[k].ax.L, L = m.span?.L ?? own;
   const lb = Math.min(L, ov.lb ?? design.lbRatio * L);
-  const nseg = Math.max(1, Math.ceil(L / lb - 1e-9));
-  const bounds = Array.from({ length: nseg + 1 }, (_, i) => Math.min(L, i * lb));
+  const nseg = m.span ? 1 : Math.max(1, Math.ceil(L / lb - 1e-9));
+  const bounds = m.span ? [0, own] : Array.from({ length: nseg + 1 }, (_, i) => Math.min(L, i * lb));
+  const segL = (i) => (m.span ? lb : bounds[i + 1] - bounds[i]);
   const ky = ov.ky ?? design.ky, kz = ov.kz ?? design.kz;
-  return { ...base, shape, sec, L, lb, bounds, ky, kz, grade, fy: g.fy, fu: g.fu, E, G, Lcy: ky * L, Lcz: kz * lb, Lt: lb };
+  return { ...base, shape, sec, L, lb, bounds, segL, ky, kz, grade, fy: g.fy, fu: g.fu, E, G, Lcy: ky * L, Lcz: kz * lb, Lt: lb };
 }
 
 function checkAISC(S, d, R, design) {
@@ -141,7 +143,7 @@ function checkAISC(S, d, R, design) {
   for (let s = 0; s + 1 < S.bounds.length; s++) {
     const sg = segment(d, S.bounds[s], S.bounds[s + 1], ['My', 'Mz', 'N']);
     const Cb = AISC.cb(quart(sg.x, sg.My));
-    const fl = AISC.flexureMajor(p, S.fy, S.E, S.bounds[s + 1] - S.bounds[s], Cb);
+    const fl = AISC.flexureMajor(p, S.fy, S.E, S.segL(s), Cb);
     const My = maxAbs(sg.My);
     add('bending-y', 'AISC 360-16 §F2' + (fl.flb ? ', F3' : ''), My, fl.phiMn, 'N·mm', sg.x[0]);
     let worst = { ratio: -1 };
@@ -152,7 +154,7 @@ function checkAISC(S, d, R, design) {
       if (h.ratio > worst.ratio) worst = { ...h, x };
     });
     if (worst.ratio >= 0) add('interaction', 'AISC 360-16 §' + worst.eq, worst.ratio, 1, '', worst.x);
-    segs.push({ Cb, Lb: S.bounds[s + 1] - S.bounds[s], Lp: fl.Lp, Lr: fl.Lr, zone: fl.zone, phiMn: fl.phiMn });
+    segs.push({ Cb, Lb: S.segL(s), Lp: fl.Lp, Lr: fl.Lr, zone: fl.zone, phiMn: fl.phiMn });
   }
   return { checks: out, partial: skipComp ? [sl.compression.why] : [], info: { Zx: p.Zx, Zy: p.Zy, phiPnc: c.phiPn, mode: c.mode, KLry: c.KLry, KLrz: c.KLrz, segs, Fy: S.fy } };
 }
@@ -191,7 +193,7 @@ function checkEN(S, d, R, design, hasPoint) {
   const segs = [];
   for (let s = 0; s + 1 < S.bounds.length; s++) {
     const sg = segment(d, S.bounds[s], S.bounds[s + 1], ['My', 'Mz', 'N']);
-    const Lb = S.bounds[s + 1] - S.bounds[s];
+    const Lb = S.segL(s);
     const C1 = AISCCb(sg);
     const lt = EN.ltb(p, S.fy, E, G, Lb, C1, cl.bending, na);
     const My = maxAbs(sg.My);
@@ -235,7 +237,7 @@ export function checkFrame(model, sol, design, { n = 48 } = {}) {
   const members = [];
   model.members.forEach((m, k) => {
     const S = memberSetup(model, prep, k, D, E, G);
-    const row = { id: S.id, ref: S.ref, section: S.section, status: 'ok', util: 0, set: '', check: null, sets: [], info: null };
+    const row = { id: S.id, ...(S.span ? { span: S.span } : {}), ref: S.ref, section: S.section, status: 'ok', util: 0, set: '', check: null, sets: [], info: null };
     if (S.skip) { members.push({ ...row, status: 'not-checked', why: S.skip, util: null }); return; }
     let skipped = null, maxT = 0;
     const partial = new Set();
@@ -258,7 +260,7 @@ export function checkFrame(model, sol, design, { n = 48 } = {}) {
     for (const cb of service) {
       const R = sol.results['combo:' + cb.id];
       const d = diagram(prep, R, k, 24);
-      const v = Math.max(...d.rel);
+      const v = spanDeflection(prep, R, k)?.value ?? Math.max(...d.rel);
       const ratio = v / (S.L / D.deflLimit);
       if (ratio > defl.ratio) { defl.set = cb.id; defl.ratio = ratio; defl.value = v; defl.name = cb.name; }
     }
@@ -269,13 +271,13 @@ export function checkFrame(model, sol, design, { n = 48 } = {}) {
     row.status = row.util > 1 ? 'fail' : partial.size ? 'partial' : 'ok';
     members.push(row);
   });
-  const checked = members.filter((m) => m.util !== null);
+  const each = onePerSpan(members), checked = each.filter((m) => m.util !== null);
   const clauses = new Set();
   for (const m of checked) for (const s of m.sets) for (const c of s.checks) clauses.add(c.clause);
   for (const m of checked) for (const s of m.sets) if (s.clause) clauses.add(s.clause);
   return {
     ok: true, code: D.code, edition: D.code === 'en' ? EN.EDITION + ' + EN 1990' : AISC.EDITION + ' + ASCE 7-16', design: D,
-    members, max: checked.reduce((a, m) => Math.max(a, m.util), 0), counts: { checked: checked.length, failed: checked.filter((m) => m.status === 'fail').length, partial: checked.filter((m) => m.status === 'partial').length, notChecked: members.length - checked.length },
+    members, max: checked.reduce((a, m) => Math.max(a, m.util), 0), counts: { checked: checked.length, failed: checked.filter((m) => m.status === 'fail').length, partial: checked.filter((m) => m.status === 'partial').length, notChecked: each.length - checked.length },
     clauses: [...clauses].sort(), combos: strength.length, modulus,
   };
 }
@@ -299,7 +301,7 @@ const pc = (v) => (v === null || !Number.isFinite(v) ? '' : (Math.round(v * 1000
 
 /** Report tables of a check result (words from the app's t(), keys frame.des.*). */
 export function designTables(res, t) {
-  const T = [];
+  const T = [], members = onePerSpan(res.members);
   const D = res.design;
   /* i18n-ignore-start: column heads that are symbols / units */
   T.push({ title: t('frame.des.title'), head: [t('frame.rep.item'), t('frame.rep.value')], numeric: [], rows: [
@@ -314,13 +316,13 @@ export function designTables(res, t) {
     [t('frame.des.counts'), t('frame.des.counts-text', { n: res.counts.checked, partial: res.counts.partial, bad: res.counts.failed, skip: res.counts.notChecked, combos: res.combos })],
   ] });
   T.push({ title: t('frame.des.summary'), head: [t('frame.rep.member'), t('frame.rep.part'), t('frame.rep.section'), t('frame.des.util'), t('frame.des.state'), t('frame.des.governs'), t('frame.des.set')], numeric: [3],
-    rows: res.members.map((m) => [m.id, m.ref, m.section, pc(m.util), t('frame.des.st.' + m.status), m.status === 'not-checked' ? t('frame.des.why.' + m.why) : t('frame.des.check.' + m.check.id) + ' · ' + m.check.clause + (m.partial?.length ? ' · ' + t('frame.des.partial', { why: t('frame.des.why.' + m.partial[0]) }) : ''), m.set ? (res.members.length ? (m.sets.find((s) => s.set === m.set)?.name || '') : '') : '']) });
+    rows: members.map((m) => [m.id, m.ref, m.section, pc(m.util), t('frame.des.st.' + m.status), m.status === 'not-checked' ? t('frame.des.why.' + m.why) : t('frame.des.check.' + m.check.id) + ' · ' + m.check.clause + (m.partial?.length ? ' · ' + t('frame.des.partial', { why: t('frame.des.why.' + m.partial[0]) }) : ''), m.set ? (res.members.length ? (m.sets.find((s) => s.set === m.set)?.name || '') : '') : '']) });
   /* i18n-ignore-end */
   T.push({ title: t('frame.des.clauses'), head: [t('frame.des.clause')], numeric: [], rows: res.clauses.map((c) => [c]) });
-  const withDefl = res.members.filter((m) => m.defl);
+  const withDefl = members.filter((m) => m.defl);
   if (withDefl.length) T.push({ title: t('frame.des.service'), head: [t('frame.rep.member'), t('frame.des.defl'), t('frame.des.limit'), t('frame.des.util'), t('frame.des.set')], numeric: [1, 2, 3],
     rows: withDefl.map((m) => [m.id, (Math.round(m.defl.value * 100) / 100).toFixed(2) + ' mm', 'L/' + m.defl.limit, pc(m.defl.ratio), m.defl.name || '']) });
-  for (const m of res.members) {
+  for (const m of members) {
     if (m.status === 'not-checked' || !m.sets.length) continue;
     const gov = m.sets.find((s) => s.set === m.set);
     if (!gov) continue;

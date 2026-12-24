@@ -11,6 +11,7 @@
  *                 dimension, mm), mat { name, kind: steel|concrete|timber, E, G, rho }, approxJ }
  *   frameOfElements(elements, analysis, { name }) → { model, parts: Map(gid → [{ k, s0, s1 }]), nodes, skipped, notes,
  *                 warnings, snapped }
+ *   analyseElements(read, analysis, { name }) → { frame, sol }      read = what readFrameElements gave
  *   analyseIfc(W, api, mid, analysis) → { frame, sol }
  *   readAnalysis(W, api, mid) → settings | null      (the project's CadCraft_Analysis.Settings, JSON, untrusted)
  *   writeAnalysis(json) → an op for IfcEditor.modelChange (model-ops.js op): one undo step, saved with the IFC
@@ -27,7 +28,8 @@
  * else steel (frame-model.js STEEL); said in the report. Chinese names, Traditional and Simplified: 混凝土, 砼 and a bare 水泥 are
  * concrete (水泥砂漿, 水泥粉光 and 水泥板 are finishes and boards, not a structure), 木 and the glued products timber (木紋鋼板 is steel).
  * A wall of material layers is concrete when one of its layers is (concreteRun): the plate has that layer's thickness and stands on
- * that layer's own centre line. The other layers carry nothing and their weight is not in the model.
+ * that layer's own centre line. The other layers carry nothing and their weight is not in the model. A slab's layers are read the same way.
+ * Doors, windows and other openings are holes in the plates. How slabs and walls join the frame and each other: analysis-plates.js.
  *
  * The analytical model from physical elements (frameOfElements): IFC beams stop at a column's face and sit d/2 below a
  * level, so each member end is carried along its own line onto the nearest other member's axis when that axis passes
@@ -37,7 +39,7 @@
  * column nothing goes below (the `bases` rule, or a support of the user's own at that point). Releases: every beam end
  * follows `beamEnds`, members (braces) `braces`; `ends` (by GlobalId) overrides.
  */
-import { addPlates } from './frame/plate-bim.js';   // 0.8 SU.1056 step 2 (concrete-08): concrete slabs and walls as plates
+import { plateLayout } from './analysis-plates.js';   // concrete slabs and walls as plates on the frame's own nodes
 import { cleanFrame, sectionOf, torsionJ, polySection, STEEL, RELEASES, FORMAT, VERSION } from './frame/frame-model.js';
 import { solveFrame } from './frame/frame-solve.js';
 import { cleanConcrete, concreteMaterial, stiffnessFactor, diaphragmsOf } from './frame/frame-concrete.js';   // 0.8 SU.1056
@@ -48,6 +50,7 @@ import { findSection } from './shapes/sections.js';
 export const ANALYSIS_PSET = 'CadCraft_Analysis';
 export const MERGE_TOL = 10;          // mm: points this close are one node
 export const SPLIT_TOL = 10;          // mm: an end this close to a member's axis splits it
+const LEVEL = 0.9994;                 // the cosine of 2°: a slab or wall further from level or upright than this is not read as one
 const TYPES = [['IFCBEAM', 'beam'], ['IFCBEAMSTANDARDCASE', 'beam'], ['IFCCOLUMN', 'column'], ['IFCCOLUMNSTANDARDCASE', 'column'], ['IFCMEMBER', 'brace'], ['IFCMEMBERSTANDARDCASE', 'brace']];
 const MATS = {
   concrete: { kind: 'concrete', E: 30000, G: 12500, rho: 2400 },
@@ -297,11 +300,11 @@ export function readFrameElements(W, api, mid) {
     const r = line(id), def = ref(r.RelatingMaterial), nm = nameOf(def);
     for (const o of r.RelatedObjects || []) { if (nm) matName.set(ref(o), nm); if (def) matDef.set(ref(o), def); }
   }
-  /** A layered material: its layers in order, and which way they run along the element's own Y (1, −1; 0 = the file does not say); null = not layered. */
-  const layersOf = (id) => {
+  /** A layered material: its layers in order, and which way they run along the element's own Y (a wall) or Z (a slab): 1, −1; 0 = the file does not say; null = not layered. */
+  const layersOf = (id, axis) => {
     let m = id ? line(id) : null, sense = 0;
     if (clsName(m) === 'IfcMaterialLayerSetUsage') {
-      if (val(m.LayerSetDirection) === 'AXIS2') sense = val(m.DirectionSense) === 'NEGATIVE' ? -1 : 1;
+      if (val(m.LayerSetDirection) === axis) sense = val(m.DirectionSense) === 'NEGATIVE' ? -1 : 1;
       m = line(ref(m.ForLayerSet));
     }
     if (clsName(m) !== 'IfcMaterialLayerSet') return null;
@@ -341,7 +344,7 @@ export function readFrameElements(W, api, mid) {
     const size = Math.max(bb[1] - bb[0], bb[3] - bb[2]);
     const mname = matName.get(id) || matName.get(typeOf.get(id)) || '';
     const kind = materialKind(mname);
-    elements.push({ id, gid, cls, type, name: txt(val(el.Name) || val(el.Tag) || '', 60), a, b: e, U, V, sec: { ...sec, J, name: sec.name || txt(val(el.ObjectType) || '', 40) || prof.kind, ...(prof.kind === 'I' && prof.dims.d > 0 && prof.dims.bf > 0 && prof.dims.tw > 0 && prof.dims.tf > 0 ? { shape: { kind: 'I', d: prof.dims.d, bf: prof.dims.bf, tw: prof.dims.tw, tf: prof.dims.tf, r: prof.dims.r || 0, ...(rolledIShape([prof.name, val(el.ObjectType)], prof.dims) ? {} : { welded: true }) } } : {}) }, size, mat: { name: mname || kind, ...MATS[kind] }, approxJ: prof.kind === 'POLY' });   // (sec.shape, 0.7 SU.878: the I shape the Design checks need; rolled when its name and size are a table row — rolledIShape — else welded)
+    elements.push({ id, gid, cls, type, name: txt(val(el.Name) || val(el.Tag) || '', 60), a, b: e, U, V, box: [bb[1] - bb[0], bb[3] - bb[2]], sec: { ...sec, J, name: sec.name || txt(val(el.ObjectType) || '', 40) || prof.kind, ...(prof.kind === 'I' && prof.dims.d > 0 && prof.dims.bf > 0 && prof.dims.tw > 0 && prof.dims.tf > 0 ? { shape: { kind: 'I', d: prof.dims.d, bf: prof.dims.bf, tw: prof.dims.tw, tf: prof.dims.tf, r: prof.dims.r || 0, ...(rolledIShape([prof.name, val(el.ObjectType)], prof.dims) ? {} : { welded: true }) } } : {}) }, size, mat: { name: mname || kind, ...MATS[kind] }, approxJ: prof.kind === 'POLY' });   // (sec.shape, 0.7 SU.878: the I shape the Design checks need; rolled when its name and size are a table row — rolledIShape — else welded)
   }
   // 0.8 SU.1056 step 2 (concrete-08): CONCRETE slabs and walls (material name, like the members) as plain shapes for the plates in
   // frame/plate-bim.js. A slab: its outline (and holes) and thickness, extruded up or down; a wall: a straight extrusion whose plan is
@@ -349,9 +352,21 @@ export function readFrameElements(W, api, mid) {
   const slabs = [], walls = [];
   const world = (M, [x, y]) => mul(apply(M, [x / toMm, y / toMm, 0]), toMm);
   const shoelace = (L) => L.reduce((a, q, i) => { const n2 = L[(i + 1) % L.length]; return a + q[0] * n2[1] - n2[0] * q[1]; }, 0) / 2;
+  const voids = new Map();
+  for (const id of ids(W.IFCRELVOIDSELEMENT)) { const r = line(id), h = ref(r.RelatingBuildingElement), o = ref(r.RelatedOpeningElement); if (h && o) { if (!voids.has(h)) voids.set(h, []); voids.get(h).push(o); } }
+  /** The openings of an element: { pts (the corners of the void, mm), loop (its outline in plan), upright }. One that cannot be read is listed: the element is then solid there. */
+  const openingsOf = (id) => (voids.get(id) || []).flatMap((oid) => {
+    const op = line(oid), b = op ? bodySolid(op) : { why: 'no-body' }, pd = b.why ? null : line(ref(b.solid.SweptArea)), prof = b.why ? b : pd ? profileOf(pd) : { why: 'profile' };
+    if (prof.why) { skipped.push({ id: oid, gid: String(val(op?.GlobalId) || '#' + oid), cls: 'IfcOpeningElement', why: prof.why }); return []; }
+    const Mel = op.ObjectPlacement ? placement(ref(op.ObjectPlacement)) : I4(), Msolid = compose(compose(Mel, b.M), b.solid.Position ? axis3(ref(b.solid.Position)) : I4()), Mprof = compose(Msolid, prof.pos);
+    const e = mul(norm(applyDir(Msolid, dirOf(ref(b.solid.ExtrudedDirection)))), Number(val(b.solid.Depth)) * toMm), base = prof.loops[0].map((q) => world(Mprof, q));
+    return [{ pts: [...base, ...base.map((q) => add(q, e))], loop: base.map((q) => [q[0], q[1]]), upright: Math.hypot(e[0], e[1]) < 0.02 * Math.abs(e[2]) && Math.abs(applyDir(Mprof, [0, 0, 1])[2]) > LEVEL }];
+  });
+  const through = (d, mid, t) => Math.min(Math.max(...d), mid + t / 2) - Math.max(Math.min(...d), mid - t / 2) >= 0.9 * t;
+  const boxOf = (pts) => { const x = pts.map((q) => q[0]), y = pts.map((q) => q[1]), a = Math.min(...x), b = Math.max(...x), c = Math.min(...y), d = Math.max(...y); return [[a, c], [b, c], [b, d], [a, d]]; };
   for (const [T, kind] of [['IFCSLAB', 'slab'], ['IFCWALL', 'wall'], ['IFCWALLSTANDARDCASE', 'wall']]) for (const id of ids(W[T])) {
     const el = line(id);
-    const layered = kind === 'wall' ? layersOf(matDef.get(id) ?? matDef.get(typeOf.get(id))) : null;
+    const layered = layersOf(matDef.get(id) ?? matDef.get(typeOf.get(id)), kind === 'wall' ? 'AXIS2' : 'AXIS3');
     const run = layered ? concreteRun(layered.layers) : materialKind(matName.get(id) || matName.get(typeOf.get(id)) || '') === 'concrete' ? { from: 0, to: 1 } : null;
     if (!run) continue;
     const gid = String(val(el.GlobalId) || '#' + id), cls = clsName(el);
@@ -365,14 +380,17 @@ export function readFrameElements(W, api, mid) {
     const Mprof = compose(Msolid, prof.pos);
     const ext = norm(applyDir(Msolid, dirOf(ref(b.solid.ExtrudedDirection))));
     const depth = Number(val(b.solid.Depth)) * toMm;
-    if (!(depth > 0) || Math.abs(ext[2]) < 0.95) { skipped.push({ id, gid, cls, why: 'not-vertical' }); continue; }
+    if (!(depth > 0) || Math.abs(ext[2]) < LEVEL || Math.abs(applyDir(Mprof, [0, 0, 1])[2]) < LEVEL) { skipped.push({ id, gid, cls, why: 'not-vertical' }); continue; }
     const base = world(Mprof, [0, 0]), zA = base[2], zB = base[2] + ext[2] * depth;
     const ref0 = { id: gid, ref: txt(val(el.Name) || val(el.Tag) || gid, 40) };
     if (kind === 'slab') {
       let outline = prof.loops[0].map((q) => world(Mprof, q)).map((q) => [q[0], q[1]]);
       if (shoelace(outline) < 0) outline = outline.reverse();
       const holes = prof.loops.slice(1).map((l) => l.map((q) => world(Mprof, q)).map((q) => [q[0], q[1]]));
-      slabs.push({ ...ref0, outline, ...(holes.length ? { holes } : {}), z: (zA + zB) / 2, t: depth });
+      const upward = Mel.Z[2] * (layered?.sense || 0), m = (run.from + run.to) / 2, z0 = Math.min(zA, zB), t = (run.to - run.from) * depth;
+      const z = upward > 0.5 ? z0 + m * depth : upward < -0.5 ? z0 + (1 - m) * depth : (zA + zB) / 2;
+      for (const o of openingsOf(id)) if (through(o.pts.map((q) => q[2]), z, t)) holes.push(o.upright ? o.loop : boxOf(o.pts));
+      slabs.push({ ...ref0, outline, ...(holes.length ? { holes } : {}), z, t });
       continue;
     }
     const L0 = prof.loops[0];
@@ -385,7 +403,16 @@ export function readFrameElements(W, api, mid) {
     // the concrete's own centre line: its layers counted from the face the first one is on; the wall's middle when the file does not say which that is
     const across = dot(applyDir(Mprof, [...back([0, 1]), 0]), Mel.Y) * (layered?.sense || 0), mid = (run.from + run.to) / 2;
     const ym = across > 0.5 ? y0 + mid * (y1 - y0) : across < -0.5 ? y1 - mid * (y1 - y0) : (y0 + y1) / 2, a2 = world(Mprof, back([x0, ym])), b2 = world(Mprof, back([x1, ym]));
-    walls.push({ ...ref0, from: [a2[0], a2[1]], to: [b2[0], b2[1]], z0: Math.min(zA, zB), z1: Math.max(zA, zB), t: (run.to - run.from) * (y1 - y0) });
+    const w = { ...ref0, from: [a2[0], a2[1]], to: [b2[0], b2[1]], z0: Math.min(zA, zB), z1: Math.max(zA, zB), t: (run.to - run.from) * (y1 - y0), reach: Math.max(y1 - ym, ym - y0) };
+    // doors, windows and other openings right through the concrete: the box round each, u along the wall and v up from its foot
+    const L = Math.hypot(b2[0] - a2[0], b2[1] - a2[1]), d = [(b2[0] - a2[0]) / L, (b2[1] - a2[1]) / L], H = w.z1 - w.z0, openings = [];
+    for (const o of openingsOf(id)) {
+      if (!through(o.pts.map((q) => (q[1] - a2[1]) * d[0] - (q[0] - a2[0]) * d[1]), 0, w.t)) continue;
+      const u = o.pts.map((q) => (q[0] - a2[0]) * d[0] + (q[1] - a2[1]) * d[1]), v = o.pts.map((q) => q[2] - w.z0), cl = (x, hi) => Math.max(0, Math.min(hi, x));
+      const r = { u0: cl(Math.min(...u), L), u1: cl(Math.max(...u), L), v0: cl(Math.min(...v), H), v1: cl(Math.max(...v), H) };
+      if (r.u1 - r.u0 > 1 && r.v1 - r.v0 > 1) openings.push(r);
+    }
+    walls.push(openings.length ? { ...w, openings } : w);
   }
   return { elements, skipped, unit, slabs, walls };
 }
@@ -418,6 +445,38 @@ function closest(p, o, q0, q1) {
   return { s, t, d: len(sub(add(p, mul(o, s)), add(q0, mul(w, t)))) };
 }
 
+/**
+ * A plate does not hold a turn about its own normal, so a column between slabs, or a beam between two walls square to it, could spin about
+ * its own axis and stop the run. Along such a line of members nothing twists them either (loads act on the axis): their torsion is released.
+ * What holds a line: a plate at an angle to it, a support, or a member across it that is not pinned there. at: Map node id → point. → the nodes freed
+ */
+function freeTwist(members, at, plates, supports) {
+  const axis = members.map((m) => norm(sub(at.get(m.j), at.get(m.i)))), on = new Map(), plate = new Map();
+  members.forEach((m, k) => { for (const e of ['i', 'j']) { if (!on.has(m[e])) on.set(m[e], []); on.get(m[e]).push([k, e]); } });
+  for (const p of plates) { const [a, b, c] = p.map((q) => at.get(q)), n = norm(cross(sub(b, a), sub(c, a))); for (const q of p) { if (!plate.has(q)) plate.set(q, []); plate.get(q).push(n); } }
+  const seen = new Set(), freed = new Set();
+  members.forEach((m, k0) => {
+    if (seen.has(k0)) return;
+    const line = [], todo = [k0], u = axis[k0];
+    let held = false, touches = false;
+    seen.add(k0);
+    while (todo.length) {
+      const k = todo.pop();
+      line.push(k);
+      for (const e of ['i', 'j']) {
+        const nd = members[k][e], normals = plate.get(nd) || [];
+        if (normals.length) touches = true;
+        if (normals.some((n) => Math.abs(dot(n, u)) < 0.99) || supports.get(nd)?.slice(3).some(Boolean)) held = true;
+        for (const [j, f] of on.get(nd)) {
+          if (Math.abs(dot(axis[j], u)) > 0.9999) { if (!seen.has(j)) { seen.add(j); todo.push(j); } } else if (!(members[j].rel[f][4] && members[j].rel[f][5])) held = true;
+        }
+      }
+    }
+    if (touches && !held) for (const k of line) { members[k].rel.i[3] = true; freed.add(members[k].i); freed.add(members[k].j); }
+  });
+  return freed;
+}
+
 /** The analytical model of the elements. */
 export function frameOfElements(elements, analysis, { name = '', slabs = [], walls = [] } = {}) {
   const A = analysis;
@@ -445,11 +504,17 @@ export function frameOfElements(elements, analysis, { name = '', slabs = [], wal
       if (best && len(sub(best.q, E)) > 0.5) { ends[k][end] = best.q; snapped++; }
     }
   });
+  // the concrete slabs and walls on the frame's lines (analysis-plates.js); without any, nothing below changes
+  const baseFix = A.bases === 'pinned' ? [true, true, true, false, false, true] : [true, true, true, true, true, true];
+  const lay = slabs.length || walls.length ? plateLayout({ elements, ends, slabs, walls, fix: baseFix, supports: (A.supports || []).filter((x) => x.fix.some(Boolean)).map((x) => x.at), beamEnds: A.beamEnds, fc: A.concrete?.mat?.fc ?? 28 }) : null;
+  const plated = lay && !lay.none ? lay : null, moved = plated ? plated.shift : (p) => p;
+  if (plated) plated.ends.forEach((e, k) => { ends[k] = e; });
   // 2. nodes and splits
   const nodes = [];
   const nodeAt = (p) => { for (const nd of nodes) if (len(sub(nd.p, p)) <= MERGE_TOL) return nd; const nd = { id: 'n' + (nodes.length + 1), p: [...p] }; nodes.push(nd); return nd; };
   const points = ends.flat();
-  for (const c of A.cases) for (const l of c.loads) if (l.type === 'node') points.push(l.at);
+  for (const c of A.cases) for (const l of c.loads) if (l.type === 'node') points.push(moved(l.at));
+  if (plated) points.push(...plated.hard);
   const sections = new Map(), materials = new Map(), members = [], parts = new Map();
   const endKind = new Map();
   for (const el of elements) for (const end of ['start', 'end']) endKind.set(el.gid + ':' + end, el.type === 'brace' ? A.braces : el.type === 'beam' ? A.beamEnds : 'rigid');
@@ -466,6 +531,9 @@ export function frameOfElements(elements, analysis, { name = '', slabs = [], wal
       if (s <= SPLIT_TOL || s >= L - SPLIT_TOL) continue;
       if (len(sub(add(a, mul(ux, s)), q)) <= SPLIT_TOL) cuts.push(s);
     }
+    const soft = [];   // where only the plates' nodes cut it: the pieces stay one span
+    for (const q of plated?.soft || []) { const s = dot(sub(q, a), ux); if (s > SPLIT_TOL && s < L - SPLIT_TOL && len(sub(add(a, mul(ux, s)), q)) <= SPLIT_TOL) soft.push(s); }
+    soft.sort((x, y) => x - y);
     cuts.sort((x, y) => x - y);
     const at = cuts.filter((s, i) => i === 0 || s - cuts[i - 1] > MERGE_TOL);
     if (L - at[at.length - 1] > MERGE_TOL) at.push(L); else at[at.length - 1] = L;
@@ -485,14 +553,22 @@ export function frameOfElements(elements, analysis, { name = '', slabs = [], wal
     const pinS = endKind.get(el.gid + ':start') === 'pinned', pinE = endKind.get(el.gid + ':end') === 'pinned';
     const list = [];
     for (let q = 0; q + 1 < at.length; q++) {
-      const s0 = at[q], s1 = at[q + 1];
-      const ni = nodeAt(q === 0 ? a : add(a, mul(ux, s0))), nj = nodeAt(q + 2 === at.length ? b : add(a, mul(ux, s1)));
-      if (ni === nj) continue;
-      const rel = { i: [...RELEASES.rigid], j: [...RELEASES.rigid] };
-      if (q === 0 && pinS) rel.i = [...(pinE && el.type === 'brace' ? RELEASES.truss : RELEASES.pinned)];
-      if (q + 2 === at.length && pinE) rel.j = [...RELEASES.pinned];
-      members.push({ id: el.gid + (at.length > 2 ? '.' + (q + 1) : ''), i: ni.id, j: nj.id, section: sections.get(skey).id, material: materials.get(mkey).id, roll, rel, from: { app: 'bimcraft', ref: el.name || el.gid } });
-      list.push({ k: members.length - 1, s0, s1 });
+      const S0 = at[q], S1 = at[q + 1], id = el.gid + (at.length > 2 ? '.' + (q + 1) : '');
+      const cut = [S0];
+      for (const s of soft) if (s - cut[cut.length - 1] > MERGE_TOL && S1 - s > MERGE_TOL) cut.push(s);
+      cut.push(S1);
+      const span = cut.length > 2 ? { id, L: S1 - S0, pieces: [] } : null;
+      for (let c = 0; c + 1 < cut.length; c++) {
+        const s0 = cut[c], s1 = cut[c + 1], first = q === 0 && c === 0, last = q + 2 === at.length && c + 2 === cut.length;
+        const ni = nodeAt(first ? a : add(a, mul(ux, s0))), nj = nodeAt(last ? b : add(a, mul(ux, s1)));
+        if (ni === nj) continue;
+        const rel = { i: [...RELEASES.rigid], j: [...RELEASES.rigid] };
+        if (first && pinS) rel.i = [...(pinE && el.type === 'brace' ? RELEASES.truss : RELEASES.pinned)];
+        if (last && pinE) rel.j = [...RELEASES.pinned];
+        members.push({ id: span ? id + ':' + (c + 1) : id, i: ni.id, j: nj.id, section: sections.get(skey).id, material: materials.get(mkey).id, roll, rel, from: { app: 'bimcraft', ref: el.name || el.gid }, ...(span ? { span } : {}) });
+        list.push({ k: members.length - 1, s0, s1 });
+        if (span) span.pieces.push({ k: members.length - 1, s0: s0 - S0 });
+      }
     }
     parts.set(el.gid, list);
   });
@@ -500,18 +576,24 @@ export function frameOfElements(elements, analysis, { name = '', slabs = [], wal
   const byId = new Map(nodes.map((x) => [x.id, x]));
   const lowest = new Map();
   for (const mb of members) { const za = byId.get(mb.i).p[2], zb = byId.get(mb.j).p[2]; lowest.set(mb.i, Math.min(lowest.get(mb.i) ?? Infinity, zb)); lowest.set(mb.j, Math.min(lowest.get(mb.j) ?? Infinity, za)); }
-  const baseFix = A.bases === 'pinned' ? [true, true, true, false, false, true] : [true, true, true, true, true, true];
   const supports = new Map();
-  let nBases = 0;
+  let nBases = 0, nOnSlab = 0;
   elements.forEach((el, k) => {
     if (el.type !== 'column') return;
     const [a, b] = ends[k];
     const foot = a[2] <= b[2] ? a : b;
     const nd = nodes.find((x) => len(sub(x.p, foot)) <= MERGE_TOL);
-    if (nd && !supports.has(nd.id) && lowest.get(nd.id) >= nd.p[2] - MERGE_TOL) { supports.set(nd.id, baseFix); nBases++; }
+    if (nd && !supports.has(nd.id) && lowest.get(nd.id) >= nd.p[2] - MERGE_TOL) { if (plated?.onSlab(nd.p)) nOnSlab++; else { supports.set(nd.id, baseFix); nBases++; } }
   });
+  // the plates' nodes: those of the frame where they meet, their own elsewhere; the feet of walls that nothing carries are held like the columns'
+  const plateNode = new Map();
+  if (plated) {
+    const own = nodes.slice();
+    for (const q of plated.nodes) { let nd = own.find((x) => Math.abs(x.p[2] - q.p[2]) <= MERGE_TOL && len(sub(x.p, q.p)) <= MERGE_TOL); if (!nd) nodes.push(nd = { id: q.id, p: q.p }); plateNode.set(q.id, nd.id); if (plated.feet.has(q.id) && !supports.has(nd.id)) supports.set(nd.id, baseFix); }
+  }
+  const freed = plated ? freeTwist(members, new Map(nodes.map((x) => [x.id, x.p])), plated.plates.map((p) => p.nodes.map((q) => plateNode.get(q))), supports) : new Set();
   for (const s of A.supports || []) {
-    const nd = nodes.find((x) => len(sub(x.p, s.at)) <= MERGE_TOL);
+    const at = moved(s.at), nd = nodes.find((x) => len(sub(x.p, at)) <= MERGE_TOL);
     if (!nd) continue;
     if (s.fix.some(Boolean)) supports.set(nd.id, s.fix); else supports.delete(nd.id);
   }
@@ -519,7 +601,7 @@ export function frameOfElements(elements, analysis, { name = '', slabs = [], wal
   const cases = A.cases.map((c) => {
     const loads = [];
     for (const l of c.loads) {
-      if (l.type === 'node') { const nd = nodes.find((x) => len(sub(x.p, l.at)) <= MERGE_TOL); if (nd) loads.push({ type: 'node', node: nd.id, F: l.F }); continue; }
+      if (l.type === 'node') { const at = moved(l.at), nd = nodes.find((x) => len(sub(x.p, at)) <= MERGE_TOL); if (nd) loads.push({ type: 'node', node: nd.id, F: l.F }); continue; }
       const list = parts.get(l.member);
       if (!list?.length) continue;
       if (l.type === 'point') { const pc = list.find((q) => l.a >= q.s0 - 1e-9 && l.a <= q.s1 + 1e-9) || list[list.length - 1]; loads.push({ type: 'point', member: members[pc.k].id, dir: l.dir, P: l.P, a: Math.max(0, l.a - pc.s0) }); continue; }
@@ -535,12 +617,25 @@ export function frameOfElements(elements, analysis, { name = '', slabs = [], wal
     members, supports: [...supports].map(([node, fix]) => ({ node, fix })), cases, combos: A.combos,
     diaphragms: diaphragmsOf(A.concrete?.floors),   // 0.8 SU.1056: the floors people set up are rigid diaphragms (none: frame-only, as before)
   };
-  if (slabs.length || walls.length) {   // 0.8 SU.1056 step 2: concrete slabs and walls become plates, merged with the frame's nodes
-    const pl = addPlates(raw, { slabs, walls }, { fc: A.concrete?.mat?.fc ?? 28, size: 0 });
-    for (const x of pl.skipped) skipped.push({ id: x.id, why: x.why });
-    if (pl.plates?.length) notes.push({ key: 'frame.note.ifc-plates', n: pl.plates.length });
+  if (plated) {   // 0.8 SU.1056 step 2: concrete slabs and walls become plates on the frame's nodes
+    raw.materials.push(plated.material);
+    raw.plates = plated.plates.map((p) => ({ ...p, nodes: p.nodes.map((q) => plateNode.get(q)) }));
+    const c = plated.counts;
+    if (c.slabs) notes.push({ key: 'frame.note.plate-slabs', n: c.slabs });
+    if (c.walls) notes.push({ key: 'frame.note.plate-walls', n: c.walls });
+    notes.push({ key: 'frame.note.plate-size', n: plated.size });
+    if (c.standing) notes.push({ key: A.bases === 'pinned' ? 'frame.note.plate-feet-pinned' : 'frame.note.plate-feet-fixed', n: c.standing });
+    if (c.moved) notes.push({ key: 'frame.note.plate-moved', n: c.moved });
+    if (c.skewBeams) notes.push({ key: 'frame.note.plate-skew-beams', n: c.skewBeams });
+    if (nOnSlab) notes.push({ key: 'frame.note.plate-columns', n: nOnSlab });
+  }
+  for (const [key, whys] of [['plate-ground', ['plate-ground']], ['plate-skew', ['plate-skew']], ['plate-loose', ['plate-loose']], ['plate-many', ['too-many']], ['plate-other', null]]) {
+    const known = ['plate-ground', 'plate-skew', 'plate-loose', 'too-many'], mine = (lay?.left || []).filter((x) => (whys ? whys.includes(x.why) : !known.includes(x.why)));
+    if (mine.length) notes.push({ key: 'frame.note.' + key, n: mine.length });
+    if (key !== 'plate-ground') for (const x of mine) skipped.push({ id: x.id, why: x.why });
   }
   const { model, warnings } = cleanFrame(raw);
+  if (plated) { const by = new Map(members.map((m) => [m.id, m.span])); for (const m of model.members) if (by.get(m.id)) m.span = by.get(m.id); }
   notes.push({ key: 'frame.note.ifc-elements', n: elements.length });
   notes.push({ key: A.bases === 'pinned' ? 'frame.note.bases-pinned' : 'frame.note.bases-fixed', n: nBases });
   const nb = elements.filter((e) => e.type === 'beam').length * 2, nr = elements.filter((e) => e.type === 'brace').length;
@@ -553,8 +648,9 @@ export function frameOfElements(elements, analysis, { name = '', slabs = [], wal
   if (approx) notes.push({ key: 'frame.note.ifc-approx-j', n: approx });
   notes.push({ key: 'frame.note.ifc-material', n: 0 }, { key: 'frame.note.worklines', n: elements.length });
   if (nConc) notes.push({ key: nCracked ? 'frame.note.concrete-cracked' : 'frame.note.concrete-gross', n: nConc });
-  if (skipped.length) notes.push({ key: 'frame.note.skipped', n: skipped.length });
-  return { model, parts, nodes, skipped, notes, warnings, snapped };
+  const short = skipped.filter((x) => x.why === 'short').length;   // slabs and walls left out have their own notes
+  if (short) notes.push({ key: 'frame.note.skipped', n: short });
+  return { model, parts, nodes, skipped, notes, warnings, snapped, freed };
 }
 
 /** 0.8 SU.1056: the sections the model's members use, with their properties (the Concrete block sets up a rectangle from A and Iy). */
@@ -566,11 +662,30 @@ export function sectionsOfElements(elements) {
 
 export function analyseIfc(W, api, mid, analysis, { name = '' } = {}) {
   const r = readFrameElements(W, api, mid);
-  const frame = frameOfElements(r.elements, analysis, { name, slabs: r.slabs, walls: r.walls });
+  const out = analyseElements(r, analysis, { name });
+  out.frame.elements = r.elements;
+  return out;
+}
+
+/**
+ * What readFrameElements read → { frame, sol }. The slabs and walls never stop an analysis the frame alone can do: when the run with
+ * them ends in a mechanism and the frame without them does not, the frame's own result is given, and they are listed as left out.
+ */
+export function analyseElements(r, analysis, { name = '' } = {}) {
+  let frame = frameOfElements(r.elements, analysis, { name, slabs: r.slabs, walls: r.walls }), sol = solveFrame(frame.model);
+  if (!sol.ok && frame.model.plates?.length && frame.model.members.length) {
+    const bare = frameOfElements(r.elements, analysis, { name }), alone = solveFrame(bare.model);
+    if (alone.ok) {
+      const all = [...r.slabs, ...r.walls];
+      bare.skipped.push(...all.map((x) => ({ id: x.id, why: 'plate-mechanism' })));
+      bare.notes.push({ key: 'frame.note.plate-mechanism', n: all.length });
+      frame = bare; sol = alone;
+    }
+  }
+  if (frame.freed.size && sol.warnings) sol.warnings = sol.warnings.filter((w) => !(w.code === 'idle-rotation' && frame.freed.has(w.node)));   // released here on purpose (freeTwist)
   frame.skipped.push(...r.skipped.map((s) => ({ id: s.gid, why: s.why, cls: s.cls })));
   if (r.skipped.length) frame.notes.push({ key: 'frame.note.ifc-not-read', n: r.skipped.length });
-  frame.elements = r.elements;
-  return { frame, sol: solveFrame(frame.model) };
+  return { frame, sol };
 }
 
 /** The analysis settings kept in the IFC: the project's CadCraft_Analysis.Settings (JSON text; untrusted). */

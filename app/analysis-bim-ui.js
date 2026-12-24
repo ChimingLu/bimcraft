@@ -16,8 +16,7 @@ import { el } from './ui-util.js';
 import { t } from './i18n.js';
 import { framePanel, defaultAnalysis, cleanAnalysis } from './frame/frame-panel.js';
 import { resultGeometry } from './frame/frame-draw.js';
-import { readFrameElements, frameOfElements, readAnalysis, writeAnalysis, sectionsOfElements } from './analysis-bim.js';
-import { solveFrame } from './frame/frame-solve.js';
+import { readFrameElements, frameOfElements, analyseElements, readAnalysis, writeAnalysis, sectionsOfElements } from './analysis-bim.js';
 import { KEY_SPAN } from './ifc-model.js';
 import * as B from './study/breakit.js';   // 0.8 EG.31: findings, reserve, Problems (lib/study, copied by tools/study/sync.mjs bimcraft)
 import { frameLive } from './study/live.js';   // 0.8 EG.29: live re-solve
@@ -95,10 +94,7 @@ export function mountAnalysisBim(host) {
     analyse: () => {
       const s = state();
       if (!s) throw new Error(t('frame.err.empty'));
-      const frame = frameOfElements(s.elements, s.settings || defaultAnalysis(t), { name: host.fileName(), slabs: s.slabs, walls: s.walls });
-      frame.skipped.push(...s.skipped.map((x) => ({ id: x.gid, why: x.why })));
-      if (s.skipped.length) frame.notes.push({ key: 'frame.note.ifc-not-read', n: s.skipped.length });
-      return { frame, sol: solveFrame(frame.model) };
+      return analyseElements(s, s.settings || defaultAnalysis(t), { name: host.fileName() });
     },
     selection: () => {
       const s = state();
@@ -107,7 +103,9 @@ export function mountAnalysisBim(host) {
     },
     member: (gid) => {
       const x = state()?.byGid.get(gid);
-      return x ? { label: x.name || x.gid, type: x.type, profile: x.sec.name, start: x.a, end: x.b } : null;
+      if (x) return { label: x.name || x.gid, type: x.type, profile: x.sec.name, start: x.a, end: x.b };
+      const p = state() && [...state().slabs, ...state().walls].find((q) => q.id === gid);   // a slab or wall that was left out: its name for the list
+      return p ? { label: p.ref } : null;
     },
     select: (gid) => { const x = state()?.byGid.get(gid); if (x) host.select([keyOf(x.id)]); },
     print: (text) => host.status(text),
@@ -128,11 +126,12 @@ export function mountAnalysisBim(host) {
   }
   return {
     panel, render,
-    /** 0.8 EG.47 (bim-sim_PART_3): the open model's analytical frame (no solve), for the earthquake run's floor stiffness; null without a model or members. */
+    /** 0.8 EG.47 (bim-sim_PART_3): the open model's analytical frame (no solve), for the earthquake run's floor stiffness; null without a model or members.
+     * Beams, columns and braces only: that run takes every height with nodes for a floor, and a wall's plates have nodes all the way up. */
     frameModel() {
       const s = state();
       if (!s || !s.elements.length) return null;
-      const frame = frameOfElements(s.elements, s.settings || defaultAnalysis(t), { name: host.fileName(), slabs: s.slabs, walls: s.walls });
+      const frame = frameOfElements(s.elements, s.settings || defaultAnalysis(t), { name: host.fileName() });
       return frame.model && frame.model.members.length ? frame.model : null;
     },
     /** After every edit, undo, rebuild or new model: results go stale, elements are read again. */

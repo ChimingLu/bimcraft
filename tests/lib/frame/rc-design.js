@@ -32,7 +32,7 @@
  *
  *   cleanRc(x) → rc · checkRcFrame(model, sol, rc, { n }) → { ok, code, edition, members, max, counts, clauses, combos }
  */
-import { diagram } from './frame-solve.js';
+import { diagram, onePerSpan } from './frame-solve.js';
 import { layersFor } from './rc-section.js';
 import * as ACI from './rc-aci318.js';
 
@@ -130,11 +130,11 @@ export function checkRcFrame(model, sol, rcIn, { n = 24 } = {}) {
   const clauses = new Set();
   model.members.forEach((m, k) => {
     const sec = rc.sections[m.section];
-    const base = { id: m.id, ref: m.from?.ref || '', section: model.sections.find((s) => s.id === m.section)?.name || m.section, status: 'ok', util: 0, set: '', check: null, sets: [], partial: [] };
+    const base = { id: m.span?.id ?? m.id, ...(m.span ? { span: m.span.id } : {}), ref: m.from?.ref || '', section: model.sections.find((s) => s.id === m.section)?.name || m.section, status: 'ok', util: 0, set: '', check: null, sets: [], partial: [] };
     if (!sec) { members.push({ ...base, status: 'not-checked', why: 'no-rc-section', util: null }); return; }
     if (!setups.has(m.section)) setups.set(m.section, sectionSetup(sec, rc));
     const S = setups.get(m.section);
-    const ax = prep.mem[k].ax, L = ax.L;
+    const ax = prep.mem[k].ax, L = m.span?.L ?? ax.L;   // a piece between plate nodes: the length of its whole span
     const partial = new Set();
     const msec = model.sections.find((s) => s.id === m.section);
     if (msec && Math.abs(msec.A - S.Ag) > 0.05 * S.Ag) partial.add('area-mismatch');
@@ -216,8 +216,8 @@ export function checkRcFrame(model, sol, rcIn, { n = 24 } = {}) {
     base.L = L;
     members.push(base);
   });
-  const checked = members.filter((m) => m.util !== null);
+  const each = onePerSpan(members), checked = each.filter((m) => m.util !== null);
   return { ok: true, code: 'aci318', edition: ACI.EDITION, design: rc, members, max: checked.reduce((a, m) => Math.max(a, m.util), 0),
-    counts: { checked: checked.length, failed: checked.filter((m) => m.status === 'fail').length, partial: checked.filter((m) => m.status === 'partial').length, notChecked: members.length - checked.length },
+    counts: { checked: checked.length, failed: checked.filter((m) => m.status === 'fail').length, partial: checked.filter((m) => m.status === 'partial').length, notChecked: each.length - checked.length },
     clauses: [...clauses].sort(), combos: strength.length };
 }

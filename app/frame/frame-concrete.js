@@ -37,7 +37,7 @@ import { elf, floorCase, driftCheck, PERIOD_SYSTEMS, DRIFT_LIMITS, EDITION as AS
 import { EDITION as ACI } from './rc-aci318.js';
 import { storyDrifts } from './plate-solve.js';
 import { cleanSlab } from './slab-design.js';
-import { prepare, loadSet, equivalentLoads } from './frame-solve.js';
+import { prepare, loadSet, equivalentLoads, onePerSpan } from './frame-solve.js';
 import { G_ACC } from './frame-model.js';
 
 export const SYSTEMS = Object.keys(PERIOD_SYSTEMS);
@@ -299,10 +299,10 @@ export function concreteTables({ rc, elf: E, drift, concrete, slab }, tr) {
       [tr('frame.des.counts'), tr('frame.des.counts-text', { n: rc.counts.checked, partial: rc.counts.partial, bad: rc.counts.failed, skip: rc.counts.notChecked, combos: rc.combos })],
     ] });
     T.push({ title: tr('frame.rc.summary'), head: [tr('frame.rep.member'), tr('frame.rep.part'), tr('frame.rep.section'), tr('frame.des.util'), tr('frame.des.state'), tr('frame.des.governs'), tr('frame.des.set')], numeric: [3],
-      rows: rc.members.map((m) => [m.id, m.ref, m.section, pc(m.util), tr('frame.des.st.' + m.status),
+      rows: onePerSpan(rc.members).map((m) => [m.id, m.ref, m.section, pc(m.util), tr('frame.des.st.' + m.status),
         m.status === 'not-checked' ? tr('frame.rc.why.' + m.why) : tr('frame.rc.check.' + m.check.id) + ' · ' + m.check.clause + (m.partial?.length ? ' · ' + tr('frame.des.partial', { why: tr('frame.rc.why.' + m.partial[0]) }) : ''),
         m.set ? (m.sets.find((s) => s.set === m.set)?.name || '') : '']) });
-    const slender = rc.members.filter((m) => m.mag && (m.mag.y || m.mag.z));
+    const slender = onePerSpan(rc.members).filter((m) => m.mag && (m.mag.y || m.mag.z));
     if (slender.length) T.push({ title: tr('frame.rc.slender-title'), head: [tr('frame.rep.member'), tr('frame.rc.axis'), 'kℓu/r', tr('frame.rc.limit'), 'Pc (kN)', 'Cm', 'δns', 'M2,min (kN·m)', 'Mc (kN·m)'], numeric: [2, 3, 4, 5, 6, 7, 8],
       rows: slender.flatMap((m) => ['y', 'z'].filter((ax) => m.mag[ax]).map((ax) => { const g = m.mag[ax]; return g.unstable ? [m.id, ax, f2(g.kLr, 1), f2(g.limit, 1), f2(g.Pc / 1e3, 0), '', '', '', tr('frame.rc.buckles')] : [m.id, ax, f2(g.kLr, 1), f2(g.limit, 1), f2(g.Pc / 1e3, 0), f2(g.Cm, 2), f2(g.delta, 3), f2(g.M2min / 1e6, 1), f2(g.Mc / 1e6, 1)]; })) });
     T.push({ title: tr('frame.des.clauses'), head: [tr('frame.des.clause')], numeric: [], rows: rc.clauses.map((x) => [x]) });

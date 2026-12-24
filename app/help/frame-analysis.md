@@ -30,13 +30,26 @@ Each load and setting is one change in the {{ui:Changes}} list: {{ui:Undo}} take
 - **Beam ends** are rigid or pinned by the {{ui:Beam ends with no connection}} rule; **braces** (IfcMember) are pinned at both ends. Pick one member to give its ends, or a column's foot, a rule of their own.
 - Materials by name: concrete (E = 30 GPa), timber (E = 11 GPa), otherwise steel (E = 200 GPa).
 
+### Concrete slabs and walls
+
+Slabs and walls whose material is concrete are cut into plates and share their nodes with the beams, columns, slabs and walls they meet. Of a layered wall or slab only the concrete layer counts. The report says how many are in, and lists what was left out and why.
+
+- **One plane per floor.** Slabs, the beams that carry them and the wall and column ends at that floor are brought onto one height, and wall lines and slab edges onto the line of the column, beam or wall they stop at. The offsets between them (a beam hanging below its slab, a wall flush with a column's face) are not in the model.
+- **Feet.** A wall with nothing below it is held like the column bases. A slab with nothing of the frame below it lies on the ground and is left out.
+- **Openings.** Doors, windows and slab openings are cut out, except those under 300 mm both ways.
+- **Loads.** The plates' own weight is counted, so take out line loads you added for the slab's weight. Where a slab and a beam overlap, both are counted. Finishes are not counted, and a load on the slab itself cannot be given yet: put it on the beams.
+- **Plate size.** 500 mm, up to 1500 mm in a large building, where beam moments and shears can be about 5 % off a fine mesh. A building too large even then is analysed without its slabs and walls.
+- **Stiffness.** Plates are uncracked, E = 4700 √f'c.
+- A slab or wall at another angle than most of the building, a curved wall or a sloping slab is left out, with its weight. So is one that nothing holds.
+- In the design checks a beam or column keeps its whole length between the members and floors that cross it. The slab is not counted as bracing.
+
 If the frame can move without bending anything — a mechanism — the run stops and says where and which way.
 
 ## Cases, combinations, signs and the report
 
 The analysis starts with **Dead** (own weight), **Live** and **Dead + live**; add cases and combinations with the factors your design code asks for. N > 0 is tension; My > 0 puts the member's local −z side in tension (a beam sagging under gravity has My > 0). {{ui:Report (PDF)}} and {{ui:Report (CSV)}} hold the assumptions, sections, cases, reactions with their sums, member forces, displacements and an envelope. {{ui:Export as CraftScript}} writes the frame for PartCraft's Script workspace, where the library function `frame3d` solves it in readable code.
 
-The method is the direct stiffness method, first order and linear, checked against textbook cases. Not built yet: P-Δ, buckling, dynamics, area loads, member offsets, tension-only braces, walls and slabs in the frame, design code checks of welded shapes and of sections other than rolled I-shapes. See [Not built yet](topic:not-built-yet).
+The method is the direct stiffness method, first order and linear, checked against textbook cases. Not built yet: P-Δ, buckling, dynamics, area loads, member offsets, tension-only braces, design code checks of welded shapes and of sections other than rolled I-shapes. See [Not built yet](topic:not-built-yet).
 
 ## Design checks
 

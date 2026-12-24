@@ -11,6 +11,7 @@
  */
 import { cleanConcrete, rcOf, suggestFloors, floorWeights, seismicCases, rayleighPeriods, driftRows, problemsOf, concreteTables, SYSTEMS, RISKS, ROLES, GEN } from './frame-concrete.js';
 import { checkRcFrame } from './rc-design.js';
+import { onePerSpan } from './frame-solve.js';
 import { cleanSlab, slabDesign, slabProblems } from './slab-design.js';
 import { utilRamp } from './frame-design.js';
 import { generateCombos } from './frame-combos.js';
@@ -188,7 +189,7 @@ export function concretePanel(ui) {
     if (!res) { out.push(ui.note(rc && rc.version !== ui.version() ? t('frame.des.stale') : t('frame.des.none-yet'), { 'data-fa-rc-state': '' })); return el('div', { className: C.block + ' fa-concrete', 'data-fa-concrete': '' }, ...out); }
     out.push(ui.note(t('frame.des.counts-text', { n: res.counts.checked, partial: res.counts.partial, bad: res.counts.failed, skip: res.counts.notChecked, combos: res.combos }), { 'data-fa-rc-summary': '' }));
     const r = ui.result(), map = drawnOf();
-    const rows = [...res.members].sort((x, y) => (y.util ?? -1) - (x.util ?? -1));
+    const rows = [...onePerSpan(res.members)].sort((x, y) => (y.util ?? -1) - (x.util ?? -1));
     out.push(ui.table([t('frame.rep.member'), t('frame.rep.section'), t('frame.des.util'), t('frame.des.state'), t('frame.des.governs'), t('frame.des.set')], [2], rows.map((m) => {
       const id = map.get(m.id) || null, lab = id ? host.member(id)?.label || id : m.id;
       const rgb = m.util === null ? null : utilRamp(m.util).map((v) => Math.round(v * 255)).join(',');

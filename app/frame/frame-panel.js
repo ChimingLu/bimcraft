@@ -32,7 +32,7 @@
  * (tools/frame/lang.mjs is the one table; tools/frame/sync.mjs writes it into both apps' language files).
  */
 import { CASE_KINDS, LOAD_DIRS } from './frame-model.js';
-import { memberExtremes } from './frame-solve.js';
+import { memberExtremes, onePerSpan } from './frame-solve.js';
 import { reportData, reportTables, reportCsv, KN, KNM } from './frame-report.js';
 import { reportPdf } from './frame-pdf.js';
 import { toCraftScript } from './frame-craft.js';
@@ -500,7 +500,8 @@ export function framePanel(host) {
     if (!res) { out.push(note(design && design.version !== host.version() ? t('frame.des.stale') : t('frame.des.none-yet'), { 'data-fa-des-state': '' })); return el('div', { className: C.block + ' fa-design' }, ...out); }
     out.push(note(t('frame.des.counts-text', { n: res.counts.checked, partial: res.counts.partial, bad: res.counts.failed, skip: res.counts.notChecked, combos: res.combos }), { 'data-fa-des-summary': '' }));
     if (res.modulus) out.push(note(t('frame.des.modulus-text', res.modulus)));
-    const rows = [...res.members.entries()].sort((x, y) => (y[1].util ?? -1) - (x[1].util ?? -1));
+    const once = new Set(onePerSpan(res.members));
+    const rows = [...res.members.entries()].filter(([, m]) => once.has(m)).sort((x, y) => (y[1].util ?? -1) - (x[1].util ?? -1));
     const idOf = (k) => { for (const [id, list] of result.frame.parts) if (list.some((q) => q.k === k)) return id; return null; };
     out.push(table([t('frame.rep.member'), t('frame.rep.section'), t('frame.des.util'), t('frame.des.state'), t('frame.des.governs'), t('frame.des.set')], [2], rows.map(([k, m]) => {
       const id = idOf(k), lab = id ? host.member(id)?.label || id : m.id;
@@ -539,6 +540,8 @@ export function framePanel(host) {
     out.push(note(t('frame.ui.summary', { nodes: result.frame.model.nodes.length, members: result.frame.model.members.length, dofs: sol.dofs, ms: result.ms, fz: KN(-R.applied[2]), rz: KN(R.reacted[2]) })
       + (mode === 'deflected' && shown?.scale ? ' ' + t('frame.ui.scale-used', { s: shown.scale >= 10 ? Math.round(shown.scale) : Number(shown.scale.toPrecision(2)) }) : ''), { 'data-fa-summary': '' }));
     for (const w of [...sol.warnings.slice(0, 6), ...(result.frame.warnings || []).slice(0, 3)]) out.push(note(t('frame.warn.' + w.code, { node: pointOf(w.node), dof: w.dof !== undefined ? t('frame.dof.' + w.dof) : '', id: w.id ?? '' }), { className: C.note + ' fa-warn' }));
+    // what the slabs and walls add changes every number, so it is said here and not only in the report
+    for (const x of result.frame.notes || []) if (x.key.startsWith('frame.note.plate-')) out.push(note(t(x.key, { n: x.n }), { 'data-fa-plates': '' }));
     if (result.frame.skipped.length) out.push(note(t('frame.ui.skipped', { n: result.frame.skipped.length, ids: result.frame.skipped.slice(0, 8).map((s) => host.member(s.id)?.label || s.id).join(', ') }), { className: C.note + ' fa-warn' }));
     const res = partResults(result.frame.parts, sol, setKey);
     const rows = [...res].sort((x, y) => y[1].ext.My.abs - x[1].ext.My.abs);

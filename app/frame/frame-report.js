@@ -26,9 +26,22 @@ function fmt(v, d) {
 }
 const signedMax = (e) => (Math.abs(e.max) >= Math.abs(e.min) ? e.max : e.min);
 
+/** The extremes of a member over its pieces (one, or those between plate nodes), x from the start of the whole span. */
+function extremesOf(prep, R, pieces, n) {
+  const all = pieces.map(({ k, s0 }) => ({ s0, e: memberExtremes(prep, R, k, n) }));
+  const out = all[0].e;
+  for (const { s0, e } of all.slice(1)) for (const a of ['N', 'Vy', 'Vz', 'T', 'My', 'Mz']) {
+    if (e[a].max > out[a].max) { out[a].max = e[a].max; out[a].xMax = e[a].xMax + s0; }
+    if (e[a].min < out[a].min) { out[a].min = e[a].min; out[a].xMin = e[a].xMin + s0; }
+    out[a].abs = Math.max(Math.abs(out[a].max), Math.abs(out[a].min));
+  }
+  return out;
+}
+
 export function reportData(model, sol, { n = 40 } = {}) {
   const prep = sol.prep;
   const secs = new Map(model.sections.map((s) => [s.id, s]));
+  const drawn = model.members.map((m, k) => ({ m, pieces: m.span?.pieces || [{ k, s0: 0 }], first: !m.span || m.span.pieces[0].k === k })).filter((x) => x.first);   // a member the plates' nodes cut is one row
   const sets = [];
   for (const [key, R] of Object.entries(sol.results)) {
     const reactions = [];
@@ -41,12 +54,12 @@ export function reportData(model, sol, { n = 40 } = {}) {
       const d = Math.hypot(R.u[6 * k], R.u[6 * k + 1], R.u[6 * k + 2]);
       if (d > maxDisp.value) maxDisp = { value: d, node: nd.id };
     });
-    const members = model.members.map((m, k) => ({ id: m.id, ref: m.from?.ref || '', L: prep.mem[k].ax.L, section: secs.get(m.section)?.name || m.section, ext: memberExtremes(prep, R, k, n) }));
+    const members = drawn.map(({ m, pieces }) => ({ id: m.span?.id ?? m.id, ref: m.from?.ref || '', L: m.span?.L ?? prep.mem[pieces[0].k].ax.L, section: secs.get(m.section)?.name || m.section, ext: extremesOf(prep, R, pieces, n) }));
     sets.push({ key, name: R.name, kind: R.kind, R, reactions, sum: { applied: R.applied, reacted: R.reacted }, members, maxDisp });
   }
   // envelope: for each member and action the largest magnitude over every set, with its sign and the set it came from
-  const envelope = model.members.map((m, k) => {
-    const row = { id: m.id, ref: m.from?.ref || '' };
+  const envelope = drawn.map(({ m }, k) => {
+    const row = { id: m.span?.id ?? m.id, ref: m.from?.ref || '' };
     for (const a of ['N', 'Vy', 'Vz', 'T', 'My', 'Mz']) {
       let best = { v: 0, set: '' };
       for (const s of sets) { const v = signedMax(s.members[k].ext[a]); if (Math.abs(v) > Math.abs(best.v)) best = { v, set: s.name }; }
