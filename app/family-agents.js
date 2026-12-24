@@ -20,7 +20,8 @@
  *   - A recipe whose numbers are typed in looks right at its first size. Flexing (every input parameter tried at other values) shows which
  *     parameters move something and which drive nothing.
  *
- *   checkRecipe(recipe, { w }) → { ok, family, evals, errors, notKept, warnings, sizes, parameters }     (Node-tested; family and evals are not for the assistant)
+ *   checkRecipe(recipe, { w }) → { ok, family, evals, missing, errors, notKept, warnings, sizes, parameters }     (Node-tested; family, evals and missing are not for the assistant)
+ *     missing: the materials it names that the project does not have; null when it names none, or no model is open to look in
  */
 import { ToolError } from './host.js';
 import { t } from './i18n.js';
@@ -28,10 +29,11 @@ import { ModelWriter } from './model-write.js';
 import { undoJournal } from './ifc-place.js';
 import { FUNCTION_NAMES } from './expr.js';
 import { readFamily, evaluateFamily, familyIndex, familyFor, evalCtx, inputParams, sizeValues, instanceValues, sizeKey, defaultSizeName, cleanValue, isWordKind, newFamilyKey,
-  projectMaterial, FAMILY_FORMAT, KINDS, PARAM_KINDS, PLANES, STYLES, IFC_CLASSES, FILL_KEYS, LIMITS, CONNECTOR_DIRS } from './family-model.js';
+  projectMaterial, FAMILY_FORMAT, KINDS, PARAM_KINDS, PLANES, STYLES, IFC_CLASSES, FILL_KEYS, LIMITS, CONNECTOR_DIRS, MATERIAL_RE } from './family-model.js';
+import { readMaterials } from './project-materials.js';
 import { SYMBOL_FIELDS } from './family-symbol.js';
 import { usesOf } from './family-edit.js';
-import { measure, measurePlaced, sizeOf, r1 } from './family-measure.js';
+import { measure, measurePlaced, standing, sizeOf, r1 } from './family-measure.js';
 import { judge, procedure, EXPECT } from './family-brief.js';
 import { starterRecipe, STARTER_KEYS } from './family-starters.js';
 import { readFamilies, familyFile, familyWriter, importFamily, saveFamily, newSize, placeFamilies, joinJournals } from './family-ops.js';
@@ -100,17 +102,40 @@ function others(p, v) {
     default: return [v + 1, v - 1];
   }
 }
+/** The project's materials (the starting ones with no model open) as the assistant needs them: a solid takes the id. */
+function materialList(w) { try { return readMaterials(w).map((m) => ({ id: m.id, name: m.name, color: m.color })); } catch (e) { return []; } }
+/** What to write instead of a material word that is no id, or the id of none. */
+function materialHint(w, word) {
+  const m = materialList(w).find((x) => x.name.toLowerCase() === tidy(word).toLowerCase());
+  return m ? ' "' + m.name + '" has the id ' + m.id + '.' : ' Use an id family_describe lists in materials; if none fits, leave it out, choose the style with the nearest colour, and tell the person.';
+}
+const some = (a) => a.slice(0, 5).join(', ') + (a.length > 5 ? ' and ' + (a.length - 5) + ' more' : '');
+/** [[word, where], …] as one sentence a word: a cabinet's eleven white panels are one thing to correct. */
+function byWord(pairs, sentence) {
+  const at = new Map();
+  for (const [word, where] of pairs) at.set(word, (at.get(word) || new Set()).add(where));
+  return [...at].map(([word, where]) => sentence(word, some([...where])));
+}
+
 /** What a family is at some values, in the three parts a parameter can drive. A hidden solid counts (its numbers and that it is hidden): a parameter of a part that is off is not idle. */
 const drawn = (ev) => ({ solids: JSON.stringify([[...ev.solids.values()], ev.roots]), connectors: JSON.stringify(ev.connectors), symbol: JSON.stringify(ev.symbol) });
 
 export function checkRecipe(given, { w = null } = {}) {
   const recipe = isObj(given) && blank(given.key) ? { ...given, key: newFamilyKey() } : given;   // a new family needs no key: family_save gives it one
   const errors = [], notKept = [], warnings = [], sizes = [], parameters = [], evals = [];
-  const done = (family = null) => ({ ok: !errors.length, family, evals, errors: errors.slice(0, LIMIT), notKept, warnings: warnings.slice(0, LIMIT), sizes, parameters });
+  let missing = null;
+  const done = (family = null) => ({ ok: !errors.length, family, evals, missing, errors: errors.slice(0, LIMIT), notKept, warnings: warnings.slice(0, LIMIT), sizes, parameters });
   const r = readFamily(recipe);
-  if (!r.ok) { errors.push(...new Set(r.errors.map(say))); return done(); }
+  const noId = (word, where) => '"' + brief(word) + '" (' + where + ') is not the id of a material.' + materialHint(w, word);
+  if (!r.ok) {
+    const mat = r.errors.filter((e) => e.key === 'fam.err.field' && e.fill?.field === 'material'), solidOf = (e) => recipe.solids.find((s) => s?.id === e.fill.id) || {};
+    errors.push(...byWord(mat.map((e) => { const s = solidOf(e); return [typeof s.material === 'string' ? s.material : JSON.stringify(s.material), brief(tidy(s.name || s.id))]; }), noId), ...new Set(r.errors.filter((e) => !mat.includes(e)).map(say)));
+    return done();
+  }
   const fam = r.family;
   notKeptIn(recipe, fam, '', notKept);
+  const materialWords = fam.params.filter((p) => p.kind === 'material').flatMap((p) => [[recipe.params.find((x) => x?.key === p.key)?.value, p.key], ...(Array.isArray(recipe.sizes) ? recipe.sizes : []).map((z) => [z?.values?.[p.key], p.key])]);
+  warnings.push(...byWord(materialWords.filter(([v]) => !blank(v) && !MATERIAL_RE.test(tidy(v))), noId));
 
   // what the reader does not look into
   const words = PREDEFINED[fam.ifc.class], pre = fam.ifc.predefined;
@@ -119,7 +144,6 @@ export function checkRecipe(given, { w = null } = {}) {
   for (const c of fam.connectors || []) if (!SYSTEMS[c.domain].includes(c.system)) errors.push('Connector "' + (c.name || c.id) + '": there is no ' + c.domain + ' system "' + c.system + '". Use one of ' + SYSTEMS[c.domain].join(', ') + '.');
   if (blank(recipe.kind)) warnings.push('No kind is given: the family is kept as "' + fam.kind + '".');
   if (fam.host !== 'wall' && blank(recipe.ifc?.class) && fam.kind !== 'generic') warnings.push('No ifc.class is given: other programs will read it as ' + fam.ifc.class + '. For furniture say IfcFurniture, for a plumbing fixture IfcSanitaryTerminal.');
-  if (w) for (const s of fam.solids) if (s.material && !fam.params.some((p) => p.key === s.material) && !projectMaterial(w, s.material)) warnings.push('Solid "' + (s.name || s.id) + '": the project has no material "' + s.material + '", so its style colours it.');
 
   // the families it holds: the ones the recipe brings with it, then the model's, then the starters
   const own = new Map();
@@ -140,6 +164,14 @@ export function checkRecipe(given, { w = null } = {}) {
     evals.push({ name, ev, box });
     below(box, 'At the size "' + name + '"');
     if (floor && box[2] > 0.5 && fam.ifc.class !== 'IfcLightFixture') warnings.push('At the size "' + name + '" it starts ' + r1(box[2]) + ' mm above the floor: right for something hung on a wall, else bring it down to z = 0.');
+  }
+
+  // the materials as drawn: a solid's own, or the one its parameter has at each size
+  const used = evals.flatMap((z) => [...z.ev.solids.values()].filter((x) => x.material).map((x) => [x.material, x.name || x.id]));
+  if (w && used.length) {
+    const none = used.filter(([m]) => !projectMaterial(w, m));
+    missing = [...new Set(none.map(([m]) => m))];
+    warnings.push(...byWord(none, (m, where) => 'The project has no material "' + m + '" (' + where + '): drawn in the colour of the style.' + materialHint(w, m)));
   }
 
   // flexing: every input parameter at other values, from the first size
@@ -170,6 +202,7 @@ export function checkRecipe(given, { w = null } = {}) {
 }
 
 // ======================================================================================================== the format, for the assistant
+const hex = (rgb) => '#' + rgb.map((v) => Math.round(v * 255).toString(16).padStart(2, '0')).join('');
 /** The recipe format in the assistant's words, from the modules' own lists (so a new solid or style is never missing here). */
 export const recipeFormat = () => ({
   recipe: '{ format: "' + FAMILY_FORMAT + '", version: 1, key?, name, kind, host: "none" | "wall", ifc: { class, predefined }, params: [], solids: [], booleans: [], connectors: [], parts: [], sizes: [{ name, values }] }',
@@ -178,14 +211,17 @@ export const recipeFormat = () => ({
   axes: 'Placed on a floor: x across (centred: -Width / 2 to Width / 2), y from the front (0) to the back (Depth), z up from the floor (0). In a wall: x along the wall from the opening\'s start (0 to Width), y across the wall from its middle, z up from the sill (0 to Height).',
   fields: 'Every number of a solid, connector or part is a number or an expression of the parameters, such as "Width / 2 - 25" or "if(Width > 1200, 3, 2)". Write sizes as expressions, not as numbers, so the family follows its parameters. Functions: ' + FUNCTION_NAMES.join(', ') + '.',
   kind: KINDS, ifcClass: IFC_CLASSES, predefined: PREDEFINED,
-  params: '{ key, kind, value, formula?, label?, instance? }: key is letters, digits and _; value is a plain number (or a word for text, material and fill); a parameter with a formula follows the others; instance: true is set on each placed element instead of on the size.',
+  params: '{ key, kind, value, formula?, label?, instance? }: key is letters, digits and _; value is a plain number (or a word for text and fill, a material\'s id for material); a parameter with a formula follows the others; instance: true is set on each placed element instead of on the size.',
   paramKind: PARAM_KINDS,
   solids: {
     every: '{ id, name?, op, style, visible? (an expression, 0 hides it), material?, array?: { count, dx, dy, dz } }; id is lower case letters, digits, _ and -',
     box: '{ x0, y0, z0, x1, y1, z1 }', extrude: '{ plane, at, profile: [[u, v, bulge?], …], depth }: along +z (xy), +y (xz) or +x (yz); bulge = tan(arc angle / 4), a plain number',
     revolve: '{ plane, at, profile, axis: [u0, v0, u1, v1], angle }: the profile stays on one side of the axis', sweep: '{ path: [[x, y, z], …], radius }: a round rod or tube along straight pieces',
   },
-  plane: PLANES, style: Object.keys(STYLES),
+  plane: PLANES,
+  style: { note: 'A style is only a colour: wood is one brown, not oak or walnut.', colours: Object.fromEntries(Object.entries(STYLES).map(([k, st]) => [k, hex(st.rgb) + (st.tr ? ', see-through' : '')])) },
+  material: 'A solid\'s material colours it instead of its style. It is the id of one of the project\'s materials (family_describe lists them in materials, such as "material-plywood"), or the key of a material parameter when sizes differ in it. A name such as "Oak" is no id. No tool adds a material: the person does, in Draw, Material library.',
+  placing: 'family_insert puts the recipe\'s point x = 0, y = 0, z = 0 at the place given: the middle of the front edge, on the floor, when the axes are used as above. At rot 0 the front faces -y (south) and the depth goes to +y (north); rot turns it counter-clockwise about that point.',
   booleans: '{ id, op: "difference" | "union", a, b }: a and b are ids of solids or earlier booleans, each used once',
   connectors: '{ id, name?, domain: "pipe" | "duct", system, x, y, z, dir, size, flow: "in" | "out" }: only for families placed on a floor', connectorDir: Object.keys(CONNECTOR_DIRS), system: SYSTEMS,
   fixture: { note: 'For a plumbing fixture: which one it is.', values: FIXTURE_KINDS },
@@ -226,7 +262,9 @@ export function familyTools(env) {
     for (const [k, v] of Object.entries(given)) {
       const p = fam.params.find((x) => x.key === k);
       if (!p || p.formula) throw new ToolError('invalid_argument', p ? '"' + k + '" follows its formula (' + p.formula + '); it cannot be given a value.' : 'The family has no parameter "' + k + '".', { next: ['Its parameters are: ' + inputParams(fam).map((x) => x.key).join(', ') + '.'] });
-      if (isWordKind(p.kind) ? typeof v !== 'string' : typeof v === 'string' || !same(Number(v), cleanValue(p.kind, v))) throw new ToolError('invalid_argument', JSON.stringify(v) + ' is not a value for "' + k + '" (' + p.kind + ').', { next: ['Give a plain number in millimetres or degrees, true or false for a yesno, or a word for text, material and fill.'] });
+      if (p.kind === 'material' && typeof v === 'string' && !blank(v) && !(MATERIAL_RE.test(tidy(v)) && projectMaterial(W(), tidy(v)))) throw new ToolError('invalid_argument', 'The project has no material with the id "' + v + '" for "' + k + '".' + materialHint(W(), v), { next: ['Call family_describe: materials lists the ids.'] });
+      if (p.kind === 'fill' && typeof v === 'string' && cleanValue('fill', v) !== v) throw new ToolError('invalid_argument', '"' + v + '" is not a fill for "' + k + '".', { next: ['Use one of ' + FILL_KEYS.join(', ') + '.'] });
+      if (isWordKind(p.kind) ? typeof v !== 'string' : typeof v === 'string' || !same(Number(v), cleanValue(p.kind, v))) throw new ToolError('invalid_argument', JSON.stringify(v) + ' is not a value for "' + k + '" (' + p.kind + ').', { next: ['Give a plain number in millimetres or degrees, true or false for a yesno, a word for text and fill, or a material\'s id.'] });
     }
     return given;
   };
@@ -234,7 +272,7 @@ export function familyTools(env) {
   return [
     {
       name: 'family_describe', group: 'read', untrusted: true, title: 'Describe families',
-      description: 'Families are parametric doors, windows, furniture and fixtures. Without a key: the procedure to follow when making one, the families in the open model with their sizes and how many are placed, the starter families, and the recipe format with an example. With a key: that family\'s whole recipe with its sizes, to change or to start a new one from. Read this, and follow its procedure, before writing a recipe.',
+      description: 'Families are parametric doors, windows, furniture and fixtures. Without a key: the procedure to follow when making one, the families in the open model with their sizes and how many are placed, the starter families, the project\'s materials, and the recipe format with an example. With a key: that family\'s whole recipe with its sizes, to change or to start a new one from. Read this, and follow its procedure, before writing a recipe.',
       inputSchema: obj({ key: str('A family\'s key, for its whole recipe (default: the list and the format).') }),
       run: (a) => {
         const w = maybeW();
@@ -249,7 +287,7 @@ export function familyTools(env) {
         return {
           procedure: procedure(),
           families: all.slice(0, LIMIT).map((f) => ({ ...head(f), editable: f.editable, placed: f.count, sizeCount: f.sizes.length, sizes: f.sizes.slice(0, 10).map((z) => ({ name: z.name, guid: z.guid, placed: z.count })) })), total: all.length,
-          starters: STARTER_KEYS.map(starterRecipe).map(head), format: recipeFormat(),
+          starters: STARTER_KEYS.map(starterRecipe).map(head), materials: materialList(w).slice(0, LIMIT), format: recipeFormat(),
         };
       },
     },
@@ -262,8 +300,8 @@ export function familyTools(env) {
         const half = (a.expect || []).find((e) => (e.dim === undefined) !== (e.value === undefined));
         if (half) throw new ToolError('invalid_argument', '"' + half.what + '" has ' + (half.dim ? 'a dim without a value' : 'a value without a dim') + '.', { next: ['Give both, or neither for something that cannot be measured.'] });
         const w = a.key ? W() : maybeW(), saved = a.key ? family(w, a.key) : null;
-        const { family: fam, evals, ...found } = checkRecipe(saved ? familyFile(w, a.key) : a.recipe, { w }), placed = saved ? measurePlaced(E(), w, saved) : [];
-        return { checked: saved ? 'the saved family' : 'the recipe', ...judge({ ...found, family: fam, evals }, a.expect, placed), ...found };
+        const { family: fam, evals, missing, ...found } = checkRecipe(saved ? familyFile(w, a.key) : a.recipe, { w }), placed = saved ? measurePlaced(E(), w, saved) : [];
+        return { checked: saved ? 'the saved family' : 'the recipe', ...judge({ ...found, family: fam, evals, missing }, a.expect, placed), ...found };
       },
     },
     {
@@ -296,16 +334,17 @@ export function familyTools(env) {
     },
     {
       name: 'family_insert', group: 'edit', rollbackPreview: true, title: 'Place a family',
-      description: 'Places a family from the model or a starter (its key from family_describe or family_save). Furniture and fixtures: at one or more points on a level, each turned by rot. A door or window family: in a wall, by offset along it. Choose a size by its name or GlobalId, and give values for parameters that differ; values no size has yet make a new size. One undo step.',
+      description: 'Places a family from the model or a starter (its key from family_describe or family_save). Furniture and fixtures: at one or more points on a level, each turned by rot; the answer says where each one stands and what it covers. A door or window family: in a wall, by offset along it. Choose a size by its name or GlobalId, and give values for parameters that differ; values no size has yet make a new size. One undo step.',
       inputSchema: obj({
         family: str('The family\'s key.'), size: str('A size\'s name or GlobalId (default: the family\'s default values).'),
         values: { type: 'object', description: 'Parameter values on top of the size, by key: numbers in millimetres or degrees, true or false, or words.', additionalProperties: { type: ['number', 'boolean', 'string'], maxLength: 120 } },
         level: { type: 'string', maxLength: 255, description: 'For furniture and fixtures: a level by its name or GlobalId (default: the level at elevation 0, else the lowest).' },
-        at: { type: 'array', minItems: 1, maxItems: 200, description: 'For furniture and fixtures: where to place them, in millimetres in the level\'s plan.', items: obj({ x: num('Millimetres east.', -1e7, 1e7), y: num('Millimetres north.', -1e7, 1e7), rot: num('Turned counter-clockwise, in degrees (default 0).', -360, 360) }, ['x', 'y']) },
+        at: { type: 'array', minItems: 1, maxItems: 200, description: 'For furniture and fixtures: where to place them, in millimetres in the level\'s plan. The family\'s own point x = 0, y = 0 goes there (for most the middle of the front edge, not a corner or the centre); at rot 0 its front faces south (-y).', items: obj({ x: num('Millimetres east.', -1e7, 1e7), y: num('Millimetres north.', -1e7, 1e7), rot: num('Turned counter-clockwise about that point, in degrees (default 0).', -360, 360) }, ['x', 'y']) },
         wall: str('For a door or window family: the wall\'s GlobalId, from walls_list.', 64), offset: num('Millimetres from the wall\'s start to the opening\'s near edge (default: the middle).', 0, 1e7), sill: num('Sill height above the floor in millimetres, for a window (a door only stands on a level its wall passes).', 0, 20000),
       }, ['family']),
       outputSchema: obj({ family: { type: 'string', description: 'The family\'s key.', maxLength: 80 }, placed: { type: 'array', description: 'GlobalIds of what was placed.', maxItems: 200, items: { type: 'string', maxLength: 64 } }, values: { type: 'object', description: 'The size values used.' },
         size: { type: ['array', 'null'], description: 'Measured width, depth and height in millimetres.', maxItems: 3, items: { type: 'number' } }, level: { type: ['string', 'null'], description: 'The level, for furniture and fixtures.', maxLength: 255 },
+        positions: { type: ['array', 'null'], description: 'For furniture and fixtures, read back from the model: each one\'s guid, its point (x, y in the level\'s plan, z above the level), rot, and covers, the plan rectangle [x0, y0, x1, y1] it takes up. Null in a wall.', maxItems: 200, items: { type: 'object' } },
         offset: { type: ['number', 'null'], description: 'In a wall: where it went along it, in millimetres (moved in when it would pass an end).' }, sill: { type: ['number', 'null'], description: 'In a wall: its sill height as placed, in millimetres.' }, undo: { type: 'string', description: 'The undo label.', maxLength: 120 } }),
       run: async (a) => {
         const w = W(), fam = family(w, a.family), hosted = fam.host === 'wall';
@@ -324,7 +363,7 @@ export function familyTools(env) {
         const r = await edit(label, hosted ? placeOpening({ wall: a.wall, typeKey: fam.base, family: fam.key, values, instance, width: values.Width, height: values.Height, offset: a.offset, sill: a.sill })
           : placeFamilies(a.at.map((p) => ({ storey: level.guid, family: fam.key, values, instance, x: p.x, y: p.y, rot: p.rot || 0 }))));
         const guids = [...(r?.made?.keys?.() || [])], o = hosted ? snapshotModel(E()).openings.find((q) => q.guid === guids[0]) : null;
-        return { family: fam.key, placed: hosted ? guids.slice(0, 1) : guids, values: { ...values, ...instance }, size: sizeOf(measure(ev)), level: level?.name ?? null, offset: o ? r1(o.offset) : null, sill: o ? r1(o.sill) : null, undo: 'Assistant: ' + label };
+        return { family: fam.key, placed: hosted ? guids.slice(0, 1) : guids, values: { ...values, ...instance }, size: sizeOf(measure(ev)), level: level?.name ?? null, positions: hosted ? null : standing(W(), guids, measure(ev)), offset: o ? r1(o.offset) : null, sill: o ? r1(o.sill) : null, undo: 'Assistant: ' + label };
       },
     },
   ];

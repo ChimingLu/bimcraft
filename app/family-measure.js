@@ -7,8 +7,11 @@
  *   measure(ev)               → [x0, y0, z0, x1, y1, z1] | null   an evaluated family's box: what a cut takes away or a hidden solid does not count
  *   measureSolid(ev, id)      → the box of one solid (all copies of a repeated one) before cuts | null (hidden) | undefined (no such solid)
  *   sizeOf(box)               → [width, depth, height] | null
- *   measurePlaced(ed, w, fam) → [{ guid, size, level, lift, drawn, mesh }]   every placed element (up to PLACED_MAX): its size as the recipe draws it and as
- *                             its mesh has it, both along the element's own axes; lift = how far it is off its level (null in a wall)
+ *   measurePlaced(ed, w, fam) → [{ guid, size, level, lift, at, rot, drawn, mesh }]   every placed element (up to PLACED_MAX): its size as the recipe draws it and
+ *                             as its mesh has it, both along the element's own axes; lift = how far it is off its level; at = [x, y] and rot: where its origin
+ *                             stands in the level's plan (all four null in a wall)
+ *   standing(w, guids, box)   → [{ guid, x, y, z, rot, covers }]   where furniture and fixtures stand, read back from the model: their origin in the level's plan,
+ *                             and the plan rectangle [x0, y0, x1, y1] a family of this box (measure) covers there
  */
 import { evaluateFamily, evalCtx, arcPoints, planeTo3 } from './family-model.js';
 import { readFamilyElements } from './family-ops.js';
@@ -61,6 +64,15 @@ export function measure(ev) {
   const of = (n) => (n.kind === 'solid' ? solidBox(ev.solids.get(n.id)) : n.op === 'union' ? join(of(n.a), of(n.b)) : of(n.a));
   return ev.roots.reduce((b, n) => join(b, of(n)), null);
 }
+/** An angle as 0 up to 360. */
+const turn = (deg) => (r1(deg) % 360 + 360) % 360;
+export function standing(w, guids, box) {
+  const want = new Set(guids);
+  return readFamilyElements(w).filter((e) => want.has(e.guid)).map((e) => {
+    const a = e.rot * Math.PI / 180, c = Math.cos(a), s = Math.sin(a), ps = [[0, 1], [3, 1], [3, 4], [0, 4]].map(([i, j]) => [e.x + box[i] * c - box[j] * s, e.y + box[i] * s + box[j] * c]);
+    return { guid: e.guid, x: r1(e.x), y: r1(e.y), z: r1(e.z), rot: turn(e.rot), covers: [Math.min, Math.max].flatMap((f) => [0, 1].map((k) => r1(f(...ps.map((p) => p[k]))))) };
+  });
+}
 export const sizeOf = (b) => (b ? [r1(b[3] - b[0]), r1(b[4] - b[1]), r1(b[5] - b[2])] : null);
 /** One solid's box, every copy of a repeated one; null when it is hidden, undefined when the family has none by that id. */
 export function measureSolid(ev, id) {
@@ -86,11 +98,11 @@ export function measurePlaced(ed, w, fam) {
     const snap = snapshotModel(ed);
     return snap.openings.filter((o) => o.family === fam.key).slice(0, PLACED_MAX).map((o) => {
       const wall = snap.walls.find((x) => x.id === o.wall);
-      return { guid: o.guid, size: o.sizeName, level: null, lift: null, drawn: sizeOf(at({ ...o.values, ...o.instance }, { wallThickness: wall?.t, face: o.face === 'right' ? -1 : 1 })), mesh: meshSize(ed, o.id) };
+      return { guid: o.guid, size: o.sizeName, level: null, lift: null, at: null, rot: null, drawn: sizeOf(at({ ...o.values, ...o.instance }, { wallThickness: wall?.t, face: o.face === 'right' ? -1 : 1 })), mesh: meshSize(ed, o.id) };
     });
   }
   return readFamilyElements(w).filter((e) => e.family === fam.key).slice(0, PLACED_MAX).map((e) => {
     const box = at({ ...e.values, ...e.instance });
-    return { guid: e.guid, size: e.size, level: e.storey ? String(val(w.api.GetLine(w.mid, e.storey, false)?.Name) ?? '') : null, lift: r1(e.z), drawn: sizeOf(box), mesh: meshSize(ed, e.id) };
+    return { guid: e.guid, size: e.size, level: e.storey ? String(val(w.api.GetLine(w.mid, e.storey, false)?.Name) ?? '') : null, lift: r1(e.z), at: [r1(e.x), r1(e.y)], rot: turn(e.rot), drawn: sizeOf(box), mesh: meshSize(ed, e.id) };
   });
 }

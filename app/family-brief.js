@@ -83,6 +83,9 @@ export function judge(c, expect = [], placed = []) {
   const whole = (dim) => expect.some((e) => !e.of && e.dim === dim);
   if (c.family?.host === 'none' && !whole('bottom')) for (const z of c.evals) if (Math.abs(z.box[2]) > 0.5) add('unverified', 'It stands on the floor', { size: z.name, why: 'It starts ' + r1(Math.abs(z.box[2])) + ' mm ' + (z.box[2] > 0 ? 'above' : 'below') + ' the floor. If that is meant, put a row with dim "bottom" in the list.' });
 
+  if (c.missing?.length) add('unverified', 'Its materials are in the project', { why: c.missing.map((m) => '"' + m + '"').slice(0, 10).join(', ') + ': not in the project, so the parts are drawn in the colour of their style.' });
+  else if (c.missing) add('pass', 'Its materials are in the project');
+
   // the expected list
   for (const e of expect) {
     if (!e.dim) { add('unverified', e.what, { source: e.source, why: 'No tool measures this. Look at the drawn family, or ask the person to.' }); continue; }
@@ -106,7 +109,7 @@ export function judge(c, expect = [], placed = []) {
   if (c.evals.length && loose.length) add('unverified', 'Connectors ' + loose.map((x) => x.id).join(', '), { why: 'Not in the expected list: nothing says they are in the right place and of the right size.' });
   // what is in the model already: its mesh against the recipe
   for (const p of placed) {
-    const row = { ...(p.size ? { size: p.size } : {}), guid: p.guid, measured: p.mesh, expected: p.drawn };
+    const row = { ...(p.size ? { size: p.size } : {}), guid: p.guid, ...(p.at ? { level: p.level, at: p.at, rot: p.rot } : {}), measured: p.mesh, expected: p.drawn };
     if (!p.mesh || !p.drawn) add('unverified', 'Placed in the model', { ...row, why: 'Its shape in the model could not be measured.' });
     else if (p.mesh.some((v, k) => Math.abs(v - p.drawn[k]) > MESH_TOLERANCE)) add('fail', 'Placed in the model', { ...row, why: 'Its shape in the model is not the one the family draws.' });
     else if (p.lift !== null && Math.abs(p.lift) > TOLERANCE) add('unverified', 'Placed in the model', { ...row, why: 'It is ' + Math.abs(p.lift) + ' mm ' + (p.lift > 0 ? 'above' : 'below') + ' ' + (p.level || 'its level') + '. Right only if that is meant.' });
@@ -132,10 +135,10 @@ export const procedure = () => ({
     'Look first. If a family in the model or a starter does the job, place it with family_insert, or add a size to it with family_save and update: true.',
     'Decide whether a family can hold it (see grades). When it is not grade A, tell the person what would be lost and ask before going on.',
     'Write the expected list before the recipe: every overall size at every size name, the parts that matter and the connectors, each with its value and source. Take them from the person, the drawing or the model. Ask for an overall size nobody gave; choose small things yourself and mark them assumed. What the source says without a number ("on the right", "three drawers", "walnut") is a row without dim: do not turn it into a number and call that stated.',
-    'Write the recipe with the sizes as parameters and every part as expressions of them.',
+    'Write the recipe with the sizes as parameters and every part as expressions of them. For a material or colour the source names, look in materials: if one fits, give its id. If none does, leave material out, choose the style with the nearest colour (see style in the format), and tell the person that it is only that colour until they add the material (Draw, Material library).',
     'Call family_check with the recipe and the expected list. Correct what fails. One correction and its check is a round, and there are at most ' + ROUNDS + ', the second look below included; then stop and tell the person what is still off. Never change an expected value to make a row pass. If a row says something its source does not, correct the row and tell the person which one and why.',
     'Save it with family_save, and place it with family_insert if the person asked for that.',
-    'Have it looked at a second time by someone who did not make it: a new assistant with only the Read permission, given the family\'s key and the source, not your recipe, your list or your reasons. It writes its own expected list from the source and calls family_check with the key, which reads what was saved and measures what is placed. If you cannot start one, read the source again from the beginning, do the same yourself, and say that you checked your own work.',
+    'Have it looked at a second time by someone who did not make it: a new assistant with only the Read permission, given the family\'s key and the source, not your recipe, your list or your reasons. It writes its own expected list from the source and calls family_check with the key, which reads what was saved, measures what is placed and says where it stands (level, at, rot): nothing judges the place, so compare it with the source. If you cannot start one, read the source again from the beginning, do the same yourself, and say that you checked your own work.',
     'Correct what the second look finds with family_save and update: true, and have it looked at again.',
     'Report: the key, the sizes as measured, the verdict, every unverified or assumed row in plain words, the parts in partsNotListed that you shaped yourself, how many rounds it took, and who did the second look. Give only numbers a tool returned. Never say verified for a row that was not.',
   ],

@@ -31,7 +31,8 @@ const FS = await imp('family-starters.js');
 const FA = await imp('family-agents.js');
 const FB = await imp('family-brief.js');
 const AG = await imp('agents.js');
-const { createDispatcher, undoRollback } = await imp('host.js');
+const { createDispatcher } = await imp('host.js');
+const { previewRollback } = await imp('preview-rollback.js');
 
 let pass = 0, fail = 0;
 const ok = (c, m, detail = '') => { if (c) { pass++; if (VERBOSE) console.log('  ok   ' + m); } else { fail++; console.log('  FAIL ' + m + (detail ? ' (' + (typeof detail === 'string' ? detail : JSON.stringify(detail)).slice(0, 700) + ')' : '')); } };
@@ -133,8 +134,9 @@ await quiet((b) => eng.load(b))(new TextEncoder().encode(text));
 const ed = new IfcEditor(WebIFC, eng);
 let allowed = ['read', 'edit'];
 const tools = AG.modelTools({ ed: () => ed, apply: async (label, op) => ed.modelChange(op, { label: 'Assistant: ' + label }) });
-const d = createDispatcher({ server: { name: 'bimcraft', title: 'BimCraft', version: 'test' }, allowed: () => allowed, rollback: undoRollback(async () => { ed.undo(); }) });
-for (const x of tools) d.tool(x);
+const previews = previewRollback({ ed: () => ed, undo: async () => { ed.undo(); }, redo: async () => { ed.redo(); } });   // as the window has it (agents.js installAgents)
+const d = createDispatcher({ server: { name: 'bimcraft', title: 'BimCraft', version: 'test' }, allowed: () => allowed, rollback: previews });
+for (const x of tools) d.tool(previews.inTurn(x));
 const call = async (name, a = {}) => { const q = await d.call(name, a); return { v: q.structuredContent, text: q.content?.[0]?.text || '', bad: !!q.isError }; };
 let x = await call('family_describe');
 const P = x.v.procedure, all = JSON.stringify(P), named = [...new Set(all.match(/\bfamily_[a-z]+/g))];
@@ -147,6 +149,8 @@ x = await call('family_check', { recipe: r, expect: brief() });
 ok(x.v.verdict === 'pass' && !x.v.notKept.length && x.v.parameters[0].drives.join() === 'solids,symbol', 'a plan symbol as the format describes it is kept, and follows the size', x.text);
 
 console.log('== the saved family and what is placed');
+x = await call('family_save', { recipe: { ...bench(), key: 'fam-tried' }, preview: true });
+ok(!x.bad && !ed.changes.length && (await call('family_check', { key: 'fam-tried', expect: brief() })).bad, 'a family saved as a preview only is not there to be judged', x.text);
 x = await call('family_save', { recipe: bench() });
 const key = x.v.key;
 ok(/not verified yet/.test(x.v.next), 'saving says it is not verified yet');

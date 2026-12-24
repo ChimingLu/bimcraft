@@ -305,7 +305,14 @@ export function readFamily(obj) {
     for (const z of obj.sizes.slice(0, LIMITS.sizes)) {
       if (!isObj(z) || !isObj(z.values)) continue;
       const values = {};
-      for (const p of f.params) if (!p.formula && Number.isFinite(Number(z.values[p.key])) && Math.abs(Number(z.values[p.key])) <= LIMITS.value) values[p.key] = Number(z.values[p.key]);
+      for (const p of f.params) {
+        const g = z.values[p.key];
+        if (p.formula) continue;
+        if (isWordKind(p.kind)) {   // a text, a material or a fill of its own: kept as a word ('' is one too: no material); what cannot be read leaves the parameter's default
+          const v = typeof g === 'string' ? cleanValue(p.kind, g) : null;
+          if (v !== null && (p.kind === 'fill' ? v === g : v !== '' || !g.trim())) values[p.key] = v;
+        } else if (Number.isFinite(Number(g)) && Math.abs(Number(g)) <= LIMITS.value) values[p.key] = Number(g);
+      }
       f.sizes.push({ name: cleanText(z.name, LIMITS.name) || defaultSizeName(f, values), values });
     }
   }

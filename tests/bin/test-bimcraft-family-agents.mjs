@@ -33,7 +33,8 @@ const FS = await imp('family-starters.js');
 const FA = await imp('family-agents.js');
 const FME = await imp('family-measure.js');
 const AG = await imp('agents.js');
-const { createDispatcher, undoRollback } = await imp('host.js');
+const { createDispatcher } = await imp('host.js');
+const { previewRollback } = await imp('preview-rollback.js');
 
 let pass = 0, fail = 0;
 const ok = (c, m, detail = '') => { if (c) { pass++; if (VERBOSE) console.log('  ok   ' + m); } else { fail++; console.log('  FAIL ' + m + (detail ? ' (' + String(detail).slice(0, 600) + ')' : '')); } };
@@ -181,11 +182,13 @@ for (const key of [...FS.STARTER_FURNITURE, ...FS.STARTER_FIXTURES]) {
 console.log('== the tools on a model');
 const C = await building();
 let allowed = ['read'];
-const d = createDispatcher({ server: { name: 'bimcraft', title: 'BimCraft', version: 'test' }, allowed: () => allowed, rollback: undoRollback(async () => { C.ed.undo(); }) });
-for (const x of AG.modelTools({ ed: () => C.ed, apply: async (label, op) => C.ed.modelChange(op, { label: 'Assistant: ' + label }) })) d.tool(x);
+const previews = previewRollback({ ed: () => C.ed, undo: async () => { C.ed.undo(); }, redo: async () => { C.ed.redo(); } });   // as the window has it (agents.js installAgents)
+const d = createDispatcher({ server: { name: 'bimcraft', title: 'BimCraft', version: 'test' }, allowed: () => allowed, rollback: previews });
+for (const x of AG.modelTools({ ed: () => C.ed, apply: async (label, op) => C.ed.modelChange(op, { label: 'Assistant: ' + label }) })) d.tool(previews.inTurn(x));
 const call = async (name, a = {}) => { const r = await d.call(name, a); return { r, v: r.structuredContent, text: r.content?.[0]?.text || '', bad: !!r.isError }; };
 const size = (g) => { const w = C.w(), id = w.byGuidAny(g); return id ? meshBox(C.ed, id) : null; };
 const steps = () => C.ed.changes.length;
+const lines = () => dec(C.ed.save()).split('\n').filter((q) => /^#\d+=/.test(q)).sort().join('\n');
 
 let x = await call('family_describe');
 ok(!x.bad && x.v.families.length === 0 && x.v.starters.length === FS.STARTER_KEYS.length && x.v.format.example.name === 'Bench', 'family_describe: no families yet, the starters, the format', x.text);
@@ -249,6 +252,19 @@ console.log('== changing a family that is placed');
 const wide = clone(table()); wide.solids[0].y1 = 'Depth + 100'; wide.sizes.push({ name: 'Extra large', values: { Width: 2400 } });
 x = await call('family_save', { recipe: { ...wide, key: 'fam-nothere' }, update: true });
 ok(x.bad && /fam-nothere/.test(x.text), 'update with a key there is none of: refused');
+// previews of a change to what is placed, with a step the person can redo: nothing moves, and their redo is still there
+C.ed.modelChange(FO.placeFamily({ storey: C.levels[0].guid, family: 'fam-testtable', x: 0, y: 6000 }), { label: 'theirs' });
+C.ed.undo();
+const redo = C.ed.undone.slice(), list = C.ed.changes.slice(), file = lines();
+const untouched = () => C.ed.undone.length === redo.length && redo.every((c, i) => c === C.ed.undone[i]) && list.length === steps() && list.every((c, i) => c === C.ed.changes[i]) && lines() === file;
+for (const [name, a, why] of [
+  ['family_save', { recipe: wide, update: true }, 'a change to a family with three placed, and a new size'],
+  ['family_insert', { family: 'fam-testtable', at: [{ x: 0, y: 6000 }], values: { Width: 1000 } }, 'placing it at values no size has'],
+  ['family_insert', { family: 'fam-testtable', at: [{ x: 0, y: 6000 }], size: 'Huge' }, 'a call that is refused'],
+]) {
+  x = await call(name, { ...a, preview: true });
+  ok(x.bad === (a.size === 'Huge') && untouched() && near(size(g1)[4] - size(g1)[1], 600, 1), name + ' as a preview, ' + why + ': the file, the steps and the redo entries as they were', [x.text, steps(), C.ed.undone.length].join(' · '));
+}
 x = await call('family_save', { recipe: wide, update: true });
 ok(!x.bad && x.v.updated && x.v.redrawn === 3 && x.v.sizes.some((z) => z.name === 'Extra large') && x.v.sizes.length === 4 && steps() === n + 1, 'update: three placed ones drawn again, the new size made, one undo step', x.text);
 m = size(g1);
@@ -294,6 +310,72 @@ x = await call('family_insert', { family: 'fam-widedoor', wall, offset: 1000, at
 ok(x.bad, 'a wall and points at once: refused');
 x = await call('family_insert', { family: 'fam-widedoor', wall, values: { Width: 9000 } });
 ok(x.bad && !/model\.err|fam\./.test(x.text), 'a door wider than its wall: refused in a sentence', x.text);
+
+console.log('== materials, texts and fills that differ by size');
+const cupboard = (sizes) => ({ format: 'cadcraft-family', version: 1, key: 'fam-cupboard', name: 'Cupboard', kind: 'furniture', host: 'none', ifc: { class: 'IfcFurniture' },
+  params: [{ key: 'Width', kind: 'length', value: 900 }, { key: 'Doors', kind: 'material', value: 'material-plywood' }, { key: 'Note', kind: 'text', value: 'standard' }, { key: 'Hatch', kind: 'fill', value: 'none' }],
+  solids: [{ id: 'body', op: 'box', x0: '-Width / 2', y0: 18, z0: 0, x1: 'Width / 2', y1: 450, z1: 1800, style: 'ceramic' }, { id: 'door', name: 'Door', op: 'box', x0: '-Width / 2', y0: 0, z0: 80, x1: 'Width / 2', y1: 18, z1: 1800, style: 'wood', material: 'Doors' }], symbol: { mode: 'symbol', parts: [{ id: 'p1', kind: 'rect', x0: '-Width / 2', y0: 0, x1: 'Width / 2', y1: 450, fill: 'Hatch' }] }, sizes });
+const two = [{ name: 'S', values: { Width: 900, Doors: 'material-plywood', Note: 'standard', Hatch: 'none' } }, { name: 'L', values: { Width: 1200, Doors: 'material-brick', Note: 'wide', Hatch: 'none' } }];
+const hatch = FM.FILL_KEYS.find((k) => k !== 'none'); two[1].values.Hatch = hatch;
+let rd = FM.readFamily(cupboard(two)).family.sizes;
+ok(JSON.stringify(rd) === JSON.stringify(two), 'readFamily keeps the words of each size', JSON.stringify(rd));
+rd = FM.readFamily(cupboard([{ name: 'S', values: { Width: 900, Doors: '', Note: '', Hatch: 'none' } }, { name: 'L', values: { Width: 1200, Doors: 'White oak', Note: { a: 1 }, Hatch: 'zigzag' } }])).family.sizes;
+ok(rd[0].values.Doors === '' && rd[0].values.Note === '' && Object.keys(rd[1].values).join() === 'Width', 'an empty word is a word (no material); one that cannot be read leaves the default', JSON.stringify(rd));
+x = await call('family_check', { recipe: cupboard(two) });
+ok(x.v.ok && !x.v.notKept.length && !x.v.warnings.length && x.v.rows.some((q) => q.result === 'pass' && q.check === 'Its materials are in the project'), 'both materials are in the project: said, nothing to warn of', x.text);
+x = await call('family_save', { recipe: cupboard(two) });
+ok(!x.bad && x.v.sizes.find((z) => z.name === 'L').values.Doors === 'material-brick' && x.v.sizes.find((z) => z.name === 'S').values.Doors === 'material-plywood', 'saved with a material of its own in each size', x.text);
+x = await call('family_check', { key: 'fam-cupboard' });
+ok(!x.v.notKept.length && x.v.counts.fail === 0, 'the saved family passes the check it passed as a recipe', JSON.stringify(x.v?.rows?.[0]));
+/** The colours an element has in the saved file, opened again (the engine that made it does not read a new style). */
+async function colours(g) {
+  const eng = await quiet(IfcModel.create)(WebIFC, null);
+  await quiet((b) => eng.load(b))(C.ed.save());
+  const e = new IfcEditor(WebIFC, eng), w = new ModelWriter(WebIFC, e.api, e.mid), out = new Set();
+  FO.familyWriter(w);
+  const id = w.byGuidAny(g);
+  e.api.StreamAllMeshes(e.mid, (q) => { if (q.expressID === id) for (let i = 0; i < q.geometries.size(); i++) { const c = q.geometries.get(i).color; out.add('#' + [c.x, c.y, c.z].map((v) => Math.round(v * 255).toString(16).padStart(2, '0')).join('')); } });
+  return [...out];
+}
+const lib = Object.fromEntries((await call('family_describe')).v.materials.map((q) => [q.id, q]));
+ok(lib['material-brick']?.name === 'Brick veneer' && /^#[0-9a-f]{6}$/.test(lib['material-brick'].color), 'family_describe lists the project\'s materials', JSON.stringify(lib).slice(0, 200));
+x = await call('family_insert', { family: 'fam-cupboard', size: 'L', at: [{ x: 3000, y: -4000 }] });
+const col = await colours(x.v.placed[0]);
+ok(col.includes(lib['material-brick'].color) && !col.includes(lib['material-plywood'].color), 'the wide one is drawn in the colour of its own material', col.join() + ' ' + x.text);
+const exported = FO.familyFile(C.w(), 'fam-cupboard'), D = await building('Another');
+D.ed.modelChange(FO.importFamily(exported));
+ok(JSON.stringify(FO.familyFile(D.w(), 'fam-cupboard').sizes) === JSON.stringify(exported.sizes) && exported.sizes.some((z) => z.values.Doors === 'material-brick' && z.values.Note === 'wide' && z.values.Hatch === hatch), 'a family file taken to another model keeps them', JSON.stringify(exported.sizes));
+
+console.log('== a material the project does not have');
+const named = (material, value) => { const q = cupboard(); delete q.sizes; q.solids[0].material = material; q.solids[1].material = material; if (value) { q.params[1].value = value; q.solids[1].material = 'Doors'; } return q; };
+x = await call('family_check', { recipe: named('White') });
+ok(x.v.ok && x.v.warnings.filter((q) => /no material "White" \(body, Door\)/.test(q)).length === 1 && x.v.rows.some((q) => q.result === 'unverified' && q.check === 'Its materials are in the project' && /"White"/.test(q.why)), 'one warning for all its parts, and never a pass', x.text);
+x = await call('family_check', { recipe: named('', 'Oak') });
+ok(x.v.warnings.some((q) => /no material "Oak" \(Door\)/.test(q)) && x.v.rows.some((q) => q.result === 'unverified' && /"Oak"/.test(q.why)), 'through a parameter too', x.text);
+x = await call('family_check', { recipe: named('Brick veneer') });
+ok(!x.v.ok && x.v.errors.length === 1 && /"Brick veneer" \(body, Door\) is not the id of a material\. "Brick veneer" has the id material-brick\./.test(x.v.errors[0]), 'a name instead of an id: the id is said', x.v.errors?.join(' | '));
+x = await call('family_check', { recipe: named('白色') });
+ok(!x.v.ok && /"白色" .* Use an id family_describe lists in materials/.test(x.v.errors[0]), 'a word that is none: what to do is said', x.v.errors?.join(' | '));
+x = await call('family_check', { recipe: named('', '橡木') });
+ok(x.v.verdict === 'fail' && x.v.warnings.some((q) => /"橡木" \(Doors\) is not the id of a material/.test(q)), 'the same in a parameter', x.text);
+for (const [values, re] of [[{ Doors: 'Oak' }, /no material with the id "Oak" for "Doors"\. Use an id/], [{ Doors: '橡木' }, /no material with the id "橡木"/], [{ Doors: 'plywood' }, /"Plywood" has the id material-plywood/], [{ Hatch: 'zigzag' }, /not a fill for "Hatch"/]]) {
+  const was = steps(); x = await call('family_insert', { family: 'fam-cupboard', at: [{ x: 0, y: 0 }], values });
+  ok(x.bad && re.test(x.text) && steps() === was, 'family_insert with ' + JSON.stringify(values) + ': refused, not dropped', x.text);
+}
+x = await call('family_insert', { family: 'fam-cupboard', at: [{ x: 0, y: -8000 }], values: { Doors: 'material-osb' } });
+ok(!x.bad && x.v.values.Doors === 'material-osb' && (await colours(x.v.placed[0])).includes(lib['material-osb'].color), 'with an id of the project: drawn in it', x.text);
+const F = (await call('family_describe')).v.format;
+ok(Object.keys(F.style.colours).join() === Object.keys(FM.STYLES).join() && F.style.colours.wood === '#c7a373' && /see-through/.test(F.style.colours.glass), 'the format says the colour of every style', JSON.stringify(F.style));
+
+console.log('== where it stands');
+x = await call('family_insert', { family: 'fam-cupboard', size: 'S', at: [{ x: 1000, y: 500 }, { x: 5000, y: 500, rot: 90 }, { x: 5000, y: 5000, rot: 270 }, { x: 9000, y: 500, rot: 30 }], level: 'Level 2' });
+const P = x.v.positions, boxes = x.v.placed.map(size);
+ok(P.length === 4 && P.every((q, i) => q.guid === x.v.placed[i]) && P.map((q) => [q.x, q.y, q.z, q.rot].join()).join(' ') === '1000,500,0,0 5000,500,0,90 5000,5000,0,270 9000,500,0,30', 'each one\'s point and turn, read back from the model', JSON.stringify(P));
+ok(P[0].covers.join() === '550,500,1450,950' && P[1].covers.join() === '4550,50,5000,950', 'the middle of the front edge at the point, the depth to the north, turned about it', JSON.stringify(P));
+ok(P.every((q, i) => [0, 1, 3, 4].every((k, j) => near(q.covers[j], boxes[i][k], 1))), 'covers is what the meshes cover, turned ones too', JSON.stringify([P.map((q) => q.covers), boxes]));
+x = await call('family_check', { key: 'fam-cupboard' });
+const put = x.v.rows.filter((q) => q.check === 'Placed in the model');
+ok(put.length === 6 && put.filter((q) => q.level === 'Level 2').length === 4 && put.some((q) => q.at.join() === '5000,5000' && q.rot === 270), 'the second look sees the level, the point and the turn of each', JSON.stringify(put));
 
 while (steps()) C.ed.undo();
 const strip = (s) => s.split('\n').filter((q) => /^#\d+=/.test(q)).length;
