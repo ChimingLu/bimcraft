@@ -24,7 +24,8 @@
  * the extrusion through the section's centroid. Lengths in the file's unit (SI prefixes, feet, inches) → mm.
  * Materials: the element's (or its type's) material name: "concrete" / "beton" / "hormigón" → concrete (E 30 GPa,
  * G 12.5 GPa, 2400 kg/m³), "wood" / "timber" / "glulam" / "madera" → timber (E 11 GPa, G 0.69 GPa, 500 kg/m³), anything
- * else steel (frame-model.js STEEL); said in the report.
+ * else steel (frame-model.js STEEL); said in the report. Chinese names, Traditional and Simplified: 混凝土, 砼 and a bare 水泥 are
+ * concrete (水泥砂漿, 水泥粉光 and 水泥板 are finishes and boards, not a structure), 木 and the glued products timber (木紋鋼板 is steel).
  *
  * The analytical model from physical elements (frameOfElements): IFC beams stop at a column's face and sit d/2 below a
  * level, so each member end is carried along its own line onto the nearest other member's axis when that axis passes
@@ -51,7 +52,11 @@ const MATS = {
   timber: { kind: 'timber', E: 11000, G: 690, rho: 500 },
   steel: { kind: 'steel', ...STEEL },
 };
-export const materialKind = (name) => (/concrete|beton|béton|hormig[oó]n|cement/i.test(name || '') ? 'concrete' : /wood|timber|glulam|lumber|madera|holz|\bclt\b/i.test(name || '') ? 'timber' : 'steel');
+// i18n-ignore-start: material names in the file
+const CONCRETE = /concrete|beton|béton|hormig[oó]n|cement|混凝土|砼|水泥(?![\u3400-\u9fff])/i;
+const TIMBER = /wood|timber|glulam|lumber|madera|holz|\bclt\b|(?:^|[^仿土積积])木(?![紋纹色炭絲丝])|集成材|層積材|层积材|夾板|夹板|膠合板|胶合板/i;
+// i18n-ignore-end
+export const materialKind = (name) => (CONCRETE.test(name || '') ? 'concrete' : TIMBER.test(name || '') ? 'timber' : 'steel');
 
 const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];

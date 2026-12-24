@@ -72,5 +72,48 @@ console.log('Sections for the Concrete block');
   const R = FC.rcOf(FC.cleanConcrete({ forms: { C400: { b, h: b, cover: 40, role: 'column', bottom: { n: 4, d: 20 }, top: { n: 4, d: 20 }, cage: { ny: 3, nz: 3, d: 20 }, tie: { legs: 2, d: 10, s: 200 } } } }), AB.frameOfElements(elements, A0, {}).model);
   ok(R && typeof R === 'object', 'rcOf takes the BimCraft model (section name picks the form)');
 }
+
+console.log('Materials named in Chinese');
+{
+  const is = (kind, list) => list.filter((n) => AB.materialKind(n) !== kind).map((n) => n + ': ' + AB.materialKind(n)).join('; ');
+  let e = is('concrete', ['混凝土', '鋼筋混凝土', '钢筋混凝土', '鋼骨鋼筋混凝土 SRC', '預力混凝土', '場鑄混凝土 280kgf/cm²', 'C30混凝土', 'C30砼', '砼柱', '水泥', '木模混凝土']);
+  ok(!e, 'concrete: 混凝土 anywhere in the name (鋼筋混凝土 is not steel), 砼, a bare 水泥', e);
+  e = is('timber', ['木材', '木', '原木', '花旗松木 120x240', '木結構', '木结构', '木樑', '集成材', '結構用集成材 GL24h', '膠合木', '單板層積材', '夾板', 'CLT板']);
+  ok(!e, 'timber: 木, 集成材 and the other glued products', e);
+  e = is('steel', ['鋼', '鋼材', '鋼骨', 'H型鋼 SN490B', '不鏽鋼', '钢结构', '木紋鋼板', '仿木鋼樑', '水泥砂漿', '水泥粉光', '水泥板', '磚', '鋁合金', '']);
+  ok(!e, 'anything else is steel, as before: 木紋鋼板 is no timber, the finishes 水泥砂漿 and 水泥粉光 no concrete', e);
+  const same = [['C30/37 Concrete', 'concrete'], ['Béton armé', 'concrete'], ['Stahlbeton', 'concrete'], ['Hormigón', 'concrete'], ['Glulam GL24h', 'timber'], ['Brettschichtholz', 'timber'], ['CLT 120', 'timber'], ['S355', 'steel'], ['A992', 'steel']].filter(([n, k]) => AB.materialKind(n) !== k);
+  ok(!same.length, 'names in English, French, German and Spanish as before', JSON.stringify(same));
+
+  // a model: four columns, a floor and a wall drawn here, once with the interface in English, once in Chinese with the materials named in Chinese
+  const W = await bl('ifc/api.js'), { IfcModel } = await bl('ifc-model.js'), { IfcEditor } = await bl('ifc-edit.js'), I18N = await bl('i18n.js');
+  const NM = await bl('new-model.js'), OPS = await bl('model-ops.js'), MC = await bl('model-columns.js'), PM = await bl('project-materials.js'), { ids } = await bl('ifc-util.js');
+  const lang = (l) => JSON.parse(fs.readFileSync(path.join(BC, 'lang', l + '.json'), 'utf8')), en = lang('en');
+  const api = new W.IfcAPI();
+  await api.Init();
+  const step = (s) => "'\\X2\\" + [...s].map((c) => c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')).join('') + "\\X0\\'";
+  const read = async (strings, names) => {
+    I18N.init({ strings });
+    try {
+      const m = new IfcModel(W, api);
+      await m.load(new TextEncoder().encode(NM.newBuilding({ name: 'H', levels: NM.stackLevels(2, 3000, (i) => 'Level ' + (i + 1)), fileName: 'h.ifc', now: new Date('2026-10-28T12:00:00Z') })));
+      const ed = new IfcEditor(W, m), lv = OPS.snapshotModel(ed).levels, P = [[0, 0], [6000, 0], [6000, 5000], [0, 5000]];
+      ed.modelChange(OPS.drawWalls({ storey: lv[0].guid, segs: P.map((p, i) => ({ a: p, b: P[(i + 1) % 4] })), typeKey: 'concrete-200', topLevel: lv[1].guid, extSide: 'right' }));
+      ed.modelChange(OPS.placeFloor({ storey: lv[0].guid, seed: [2000, 2000], mode: 'room', kind: 'concrete' }));
+      ed.modelChange(MC.placeColumns({ storey: lv[0].guid, points: [[1000, 1000], [5000, 1000], [5000, 4000], [1000, 4000]], topLevel: lv[1].guid }));
+      let text = new TextDecoder().decode(ed.save());
+      for (const [a, b2] of Object.entries(names)) text = text.replaceAll("IFCMATERIAL('" + a + "'", 'IFCMATERIAL(' + step(b2));
+      return AB.readFrameElements(W, api, api.OpenModel(new TextEncoder().encode(text), { COORDINATE_TO_ORIGIN: false }));
+    } finally { I18N.init({ strings: en }); }
+  };
+  const zh = { ...en, ...lang('zh-Hant') };
+  const a = await read(en, {}), z = await read(zh, { Concrete: '鋼筋混凝土' }), bare = await read(zh, {});
+  const say = (r) => JSON.stringify([r.elements.map((x) => [x.mat.kind, x.mat.E, x.mat.rho]), r.slabs.length, r.walls.length]);
+  ok(a.elements.length === 4 && a.elements.every((x) => x.mat.kind === 'concrete') && a.slabs.length === 1 && a.walls.length === 4, 'the model in English: four concrete columns, one slab, four walls', say(a));
+  ok(z.elements.every((x) => x.mat.name === '鋼筋混凝土') && say(z) === say(a), 'the same model with its material named 鋼筋混凝土: the same stiffness and weight, the same slab and walls', say(z));
+  ok(bare.slabs.length === 1, 'a concrete floor drawn in the Chinese interface (its material is written as 混凝土) is a slab of the analysis', say(bare));
+  const own = (r) => { const f = AB.frameOfElements(r.elements, A0, {}); return JSON.stringify(f.model.materials.map((m) => [m.E, m.G, m.rho])); };
+  ok(own(z) === own(a) && own(z) === '[[30000,12500,2400]]', 'the analytical model has one material, E 30 GPa and 2400 kg/m³', own(z));
+}
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
