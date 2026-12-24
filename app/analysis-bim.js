@@ -26,6 +26,8 @@
  * G 12.5 GPa, 2400 kg/m³), "wood" / "timber" / "glulam" / "madera" → timber (E 11 GPa, G 0.69 GPa, 500 kg/m³), anything
  * else steel (frame-model.js STEEL); said in the report. Chinese names, Traditional and Simplified: 混凝土, 砼 and a bare 水泥 are
  * concrete (水泥砂漿, 水泥粉光 and 水泥板 are finishes and boards, not a structure), 木 and the glued products timber (木紋鋼板 is steel).
+ * A wall of material layers is concrete when one of its layers is (concreteRun): the plate has that layer's thickness and stands on
+ * that layer's own centre line. The other layers carry nothing and their weight is not in the model.
  *
  * The analytical model from physical elements (frameOfElements): IFC beams stop at a column's face and sit d/2 below a
  * level, so each member end is carried along its own line onto the nearest other member's axis when that axis passes
@@ -57,6 +59,26 @@ const CONCRETE = /concrete|beton|béton|hormig[oó]n|cement|混凝土|砼|水泥
 const TIMBER = /wood|timber|glulam|lumber|madera|holz|\bclt\b|(?:^|[^仿土積积])木(?![紋纹色炭絲丝])|集成材|層積材|层积材|夾板|夹板|膠合板|胶合板/i;
 // i18n-ignore-end
 export const materialKind = (name) => (CONCRETE.test(name || '') ? 'concrete' : TIMBER.test(name || '') ? 'timber' : 'steel');
+
+/** A concrete layer thinner than this (mm), in a wall of several, is a render, a screed or a board ("Cement mortar" on brick), not the wall's structure. */
+export const CONCRETE_LAYER_MIN = 50;
+/**
+ * The concrete a layered wall stands on: { from, to }, shares (0…1) of the wall's thickness counted from its first layer; null = none.
+ * layers = [{ name, t }] in the file's order. Neighbouring concrete layers are one (a membrane of no thickness between them too);
+ * of two leaves apart the thicker is taken, the first of two as thick. Layers with no thickness at all: the first one's name decides.
+ */
+export function concreteRun(layers) {
+  const list = (layers || []).map((l) => ({ t: l.t > 0 ? l.t : 0, concrete: materialKind(l.name) === 'concrete' }));
+  const total = list.reduce((s, l) => s + l.t, 0), solid = list.filter((l) => l.t > 0);
+  if (!(total > 0)) return list[0]?.concrete ? { from: 0, to: 1 } : null;
+  if (solid.length === 1) return solid[0].concrete ? { from: 0, to: 1 } : null;
+  let best = null, run = null, at = 0;
+  for (const l of solid) {
+    if (l.concrete) { if (run) run.t += l.t; else run = { at, t: l.t }; if (!best || run.t > best.t + 1e-6) best = { ...run }; } else run = null;
+    at += l.t;
+  }
+  return best && best.t >= CONCRETE_LAYER_MIN ? { from: best.at / total, to: (best.at + best.t) / total } : null;
+}
 
 const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -270,7 +292,21 @@ export function readFrameElements(W, api, mid) {
     if (c === 'IfcMaterialList') return nameOf(ref((m.Materials || [])[0]), d + 1);
     return '';
   };
-  for (const id of ids(W.IFCRELASSOCIATESMATERIAL)) { const r = line(id), nm = nameOf(ref(r.RelatingMaterial)); if (nm) for (const o of r.RelatedObjects || []) matName.set(ref(o), nm); }
+  const matDef = new Map();
+  for (const id of ids(W.IFCRELASSOCIATESMATERIAL)) {
+    const r = line(id), def = ref(r.RelatingMaterial), nm = nameOf(def);
+    for (const o of r.RelatedObjects || []) { if (nm) matName.set(ref(o), nm); if (def) matDef.set(ref(o), def); }
+  }
+  /** A layered material: its layers in order, and which way they run along the element's own Y (1, −1; 0 = the file does not say); null = not layered. */
+  const layersOf = (id) => {
+    let m = id ? line(id) : null, sense = 0;
+    if (clsName(m) === 'IfcMaterialLayerSetUsage') {
+      if (val(m.LayerSetDirection) === 'AXIS2') sense = val(m.DirectionSense) === 'NEGATIVE' ? -1 : 1;
+      m = line(ref(m.ForLayerSet));
+    }
+    if (clsName(m) !== 'IfcMaterialLayerSet') return null;
+    return { sense, layers: (m.MaterialLayers || []).map((h) => line(ref(h))).filter(Boolean).map((l) => ({ name: nameOf(ref(l.Material)), t: n(l.LayerThickness) })) };
+  };
   const typeOf = new Map();
   for (const id of ids(W.IFCRELDEFINESBYTYPE)) { const r = line(id), ty = ref(r.RelatingType); for (const o of r.RelatedObjects || []) typeOf.set(ref(o), ty); }
 
@@ -309,13 +345,15 @@ export function readFrameElements(W, api, mid) {
   }
   // 0.8 SU.1056 step 2 (concrete-08): CONCRETE slabs and walls (material name, like the members) as plain shapes for the plates in
   // frame/plate-bim.js. A slab: its outline (and holes) and thickness, extruded up or down; a wall: a straight extrusion whose plan is
-  // (about) a rectangle, read as its centre line, thickness and height. What does not fit is left out and said, never guessed.
+  // (about) a rectangle, read as its concrete's centre line and thickness (concreteRun) and its height. What does not fit is left out and said, never guessed.
   const slabs = [], walls = [];
   const world = (M, [x, y]) => mul(apply(M, [x / toMm, y / toMm, 0]), toMm);
   const shoelace = (L) => L.reduce((a, q, i) => { const n2 = L[(i + 1) % L.length]; return a + q[0] * n2[1] - n2[0] * q[1]; }, 0) / 2;
   for (const [T, kind] of [['IFCSLAB', 'slab'], ['IFCWALL', 'wall'], ['IFCWALLSTANDARDCASE', 'wall']]) for (const id of ids(W[T])) {
     const el = line(id);
-    if (materialKind(matName.get(id) || matName.get(typeOf.get(id)) || '') !== 'concrete') continue;
+    const layered = kind === 'wall' ? layersOf(matDef.get(id) ?? matDef.get(typeOf.get(id))) : null;
+    const run = layered ? concreteRun(layered.layers) : materialKind(matName.get(id) || matName.get(typeOf.get(id)) || '') === 'concrete' ? { from: 0, to: 1 } : null;
+    if (!run) continue;
     const gid = String(val(el.GlobalId) || '#' + id), cls = clsName(el);
     const b = bodySolid(el);
     if (b.why) { skipped.push({ id, gid, cls, why: b.why }); continue; }
@@ -344,8 +382,10 @@ export function readFrameElements(W, api, mid) {
     const x0 = Math.min(...R.map((q) => q[0])), x1 = Math.max(...R.map((q) => q[0])), y0 = Math.min(...R.map((q) => q[1])), y1 = Math.max(...R.map((q) => q[1]));
     if (Math.abs(shoelace(R)) < 0.9 * (x1 - x0) * (y1 - y0) || prof.loops.length > 1) { skipped.push({ id, gid, cls, why: 'plate-shape' }); continue; }
     const back = ([x, y]) => [x * Math.cos(best.th) - y * Math.sin(best.th), x * Math.sin(best.th) + y * Math.cos(best.th)];
-    const ym = (y0 + y1) / 2, a2 = world(Mprof, back([x0, ym])), b2 = world(Mprof, back([x1, ym]));
-    walls.push({ ...ref0, from: [a2[0], a2[1]], to: [b2[0], b2[1]], z0: Math.min(zA, zB), z1: Math.max(zA, zB), t: y1 - y0 });
+    // the concrete's own centre line: its layers counted from the face the first one is on; the wall's middle when the file does not say which that is
+    const across = dot(applyDir(Mprof, [...back([0, 1]), 0]), Mel.Y) * (layered?.sense || 0), mid = (run.from + run.to) / 2;
+    const ym = across > 0.5 ? y0 + mid * (y1 - y0) : across < -0.5 ? y1 - mid * (y1 - y0) : (y0 + y1) / 2, a2 = world(Mprof, back([x0, ym])), b2 = world(Mprof, back([x1, ym]));
+    walls.push({ ...ref0, from: [a2[0], a2[1]], to: [b2[0], b2[1]], z0: Math.min(zA, zB), z1: Math.max(zA, zB), t: (run.to - run.from) * (y1 - y0) });
   }
   return { elements, skipped, unit, slabs, walls };
 }

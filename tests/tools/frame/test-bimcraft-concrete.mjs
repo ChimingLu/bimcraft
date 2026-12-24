@@ -111,9 +111,45 @@ console.log('Materials named in Chinese');
   const say = (r) => JSON.stringify([r.elements.map((x) => [x.mat.kind, x.mat.E, x.mat.rho]), r.slabs.length, r.walls.length]);
   ok(a.elements.length === 4 && a.elements.every((x) => x.mat.kind === 'concrete') && a.slabs.length === 1 && a.walls.length === 4, 'the model in English: four concrete columns, one slab, four walls', say(a));
   ok(z.elements.every((x) => x.mat.name === '鋼筋混凝土') && say(z) === say(a), 'the same model with its material named 鋼筋混凝土: the same stiffness and weight, the same slab and walls', say(z));
-  ok(bare.slabs.length === 1, 'a concrete floor drawn in the Chinese interface (its material is written as 混凝土) is a slab of the analysis', say(bare));
+  ok(bare.slabs.length === 1, 'a concrete floor drawn in the Chinese interface (its material is written as 混凝土) is read as a concrete slab', say(bare));
   const own = (r) => { const f = AB.frameOfElements(r.elements, A0, {}); return JSON.stringify(f.model.materials.map((m) => [m.E, m.G, m.rho])); };
   ok(own(z) === own(a) && own(z) === '[[30000,12500,2400]]', 'the analytical model has one material, E 30 GPa and 2400 kg/m³', own(z));
+
+  console.log('Walls of several layers');
+  const near = (x, y) => Math.abs(x - y) < 0.01;
+  /** One wall from a to b (its centre line), of the layers [name, mm], the first on the side `ext`; `edit` changes the file's text before it is read. */
+  const wall = async (layers, { a: p = [0, 0], b: q = [6000, 0], ext = 'right', edit = (x) => x } = {}) => {
+    const m = new IfcModel(W, api);
+    await m.load(new TextEncoder().encode(NM.newBuilding({ name: 'H', levels: NM.stackLevels(2, 3000, (i) => 'Level ' + (i + 1)), fileName: 'h.ifc', now: new Date('2026-10-28T12:00:00Z') })));
+    const ed = new IfcEditor(W, m), lv = OPS.snapshotModel(ed).levels;
+    ed.modelChange(OPS.saveWallAssembly({ key: 'wall-own', name: 'Own', exterior: true, layers: layers.map(([mat, t]) => ({ mat, t, function: t > 0 ? 'structure' : 'membrane', core: t > 0 })) }));
+    ed.modelChange(OPS.drawWalls({ storey: lv[0].guid, segs: [{ a: p, b: q }], typeKey: 'wall-own', topLevel: lv[1].guid, extSide: ext }));
+    return AB.readFrameElements(W, api, api.OpenModel(new TextEncoder().encode(edit(new TextDecoder().decode(ed.save()))), { COORDINATE_TO_ORIGIN: false })).walls;
+  };
+  for (const names of [['水泥粉光', '鋼筋混凝土', '水泥粉光'], ['Plaster', 'Concrete', 'Plaster']]) {
+    const w = await wall([[names[0], 15], [names[1], 150], [names[2], 15]]);
+    ok(w.length === 1 && near(w[0].t, 150) && near(w[0].from[1], 0) && near(w[0].to[1], 0) && near(Math.abs(w[0].to[0] - w[0].from[0]), 6000) && near(w[0].z1 - w[0].z0, 3000), names.join(' / ') + ': the concrete inside is read, 150 mm thick, on the wall\'s line', JSON.stringify(w));
+  }
+  // 10 + 20 + 150 + 20 = 200: the concrete runs from 30 to 180 of the first layer's face, its middle 105, 5 mm beyond the wall's own middle
+  const uneven = [['磁磚', 10], ['水泥砂漿', 20], ['鋼筋混凝土', 150], ['粉刷', 20]];
+  const r1 = (await wall(uneven))[0], l1 = (await wall(uneven, { ext: 'left' }))[0], up = (await wall(uneven, { b: [0, 6000] }))[0];
+  ok(near(r1.t, 150) && near(r1.from[1], 5) && near(r1.to[1], 5) && near(l1.from[1], -5) && near(l1.to[1], -5) && near(l1.t, 150), 'uneven finishes, by hand: the concrete\'s middle is 5 mm from the wall\'s, away from the first layer, whichever side that is on', JSON.stringify([r1, l1]));
+  const c30 = Math.cos(Math.PI / 6), sk = (await wall(uneven, { b: [6000 * c30, 3000] }))[0];
+  const off = (p) => -0.5 * p[0] + c30 * p[1];   // how far left of the line at 30° a point is
+  ok(near(up.from[0], -5) && near(up.to[0], -5) && near(off(sk.from), 5) && near(off(sk.to), 5) && near(sk.t, 150), 'the same for a wall drawn upwards and one at 30°', JSON.stringify([up, sk]));
+  const plainSet = (x) => { const u = /#(\d+)=IFCMATERIALLAYERSETUSAGE\((#\d+),/.exec(x); return x.replace(new RegExp('(IFCRELASSOCIATESMATERIAL\\([^;]*,)#' + u[1] + '\\);'), '$1' + u[2] + ');'); };
+  const bareSet = (await wall(uneven, { edit: plainSet }))[0];
+  ok(bareSet && near(bareSet.t, 150) && near(bareSet.from[1], 0), 'a file that does not say which way the layers run: the same thickness, on the wall\'s own middle', JSON.stringify(bareSet));
+  ok((await wall([['Concrete', 150], ['Insulation', 50], ['Gypsum board', 12.5]]))[0]?.t.toFixed(3) === '150.000', 'concrete first: its own 150 mm, not the 212.5 mm of the whole wall');
+  const none = await Promise.all([[['水泥粉光', 15], ['紅磚', 240], ['水泥粉光', 15]], [['Cement mortar', 15], ['Brick', 240]], [['Gypsum board', 12.5], ['Wood framing', 140]]].map((x) => wall(x)));
+  ok(none.every((w) => !w.length), 'no concrete layer, or only a render of cement: no concrete wall (brick with cement mortar outside is not 255 mm of concrete)', JSON.stringify(none));
+  const run = (...l) => { const x = AB.concreteRun(l.map(([name, t]) => ({ name, t }))), sum = l.reduce((q, [, t]) => q + t, 0) || 1; return x && [x.from * sum, x.to * sum].map((v) => Math.round(v * 1000) / 1000).join('-'); };
+  ok(run(['Concrete', 60], ['Insulation', 50], ['Concrete', 150]) === '110-260' && run(['Concrete', 100], ['Membrane', 0], ['Concrete', 50], ['Plaster', 10]) === '0-150' && run(['Plaster', 10], ['Concrete', 80], ['Air', 20], ['Concrete', 80]) === '10-90',
+    'two leaves apart: the thicker (the first of two as thick); neighbouring concrete layers are one');
+  ok(run(['Concrete', 40]) === '0-40' && run(['Concrete', 0], ['Plaster', 0]) === '0-1' && run(['Plaster', 0]) === null && AB.concreteRun([]) === null && run(['Concrete', 49], ['Brick', 100]) === null && run(['Concrete', 50], ['Brick', 100]) === '0-50',
+    'a wall of one layer is what it is; in a wall of several, concrete under 50 mm is a finish; no thicknesses: the first name decides');
+  const PB = await bl('frame/plate-bim.js'), raw = { nodes: [], materials: [] }, made = PB.addPlates(raw, { walls: [r1] }, { size: 1000 });
+  ok(made.plates > 0 && !made.skipped.length && raw.plates.every((x) => near(x.t, 150)), 'meshed, its plates are 150 mm thick', JSON.stringify(made));
 }
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
