@@ -610,7 +610,7 @@ export function setFamilySize(guids, typeGuid) {
   };
 }
 /** Two journals as one step (model-ui.js mergeJournals' rule: the first copy of a changed line is the one that counts). */
-function joinJournals(a, b) {
+export function joinJournals(a, b) {
   if (!a) return b; if (!b) return a;
   const before = new Map(a.before);
   for (const [id, line] of b.before) if (!before.has(id) && !a.created.includes(id)) before.set(id, line);

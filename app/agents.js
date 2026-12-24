@@ -31,6 +31,7 @@
  *   massing_describe read   massing options for a room program (EG.58)
  *   massing_add     edit    levels, walls and slabs for one of them (EG.58)
  *   furniture_add   edit    starter furniture in a room by rules, clear of doors and windows; what does not fit is listed (EG.60)
+ *   family_describe, family_check (read) · family_save, family_insert (edit): parametric families from recipes (family-agents.js)
  *   element_set     edit    an element's Name / Description / ObjectType / Tag, or one property value (its own set; a type's
  *                           set only with type: true — every element of the type follows); IfcEditor's copy-on-write
  *   elements_delete edit    elements by GlobalId: BimCraft-drawn walls / doors / windows / derived floors through the Draw
@@ -42,7 +43,8 @@
  *   · render_still, render_queue (export, 0.7 AS.6, session assistants-gaps: render-tools.js, a copy of ModelCraft's; only in the
  *   window, when the page hands `render`; the headless package carries render-tools.js without the renderer it loads on use)
  */
-import { getHost, toolResult, undoRollback, peekUndo, ToolError } from './host.js';
+import { getHost, toolResult, peekUndo, ToolError } from './host.js';
+import { previewRollback } from './preview-rollback.js';   // previews of edit tools: what they made is taken back
 import { renderTools } from './render-tools.js';
 import { snapshotModel, drawWalls, placeOpening, loopsOf, op, changeWall, changeOpening, removeElements } from './model-ops.js';
 import { readDerived } from './model-slabs.js';
@@ -72,6 +74,7 @@ import { narrationTools } from './narration-agents.js';   // 0.8 EG.50
 import { scanTools } from './scan-agents.js';
 import { scanProgressTools } from './scan-progress-agents.js';   // 0.8 EG.39 (bim-analysis_PART_4)   // 0.8 EG.37 (spikes_PART_4)
 import { mepTools } from './mep-agents.js';   // 0.8 EG.1–EG.4 (mep_PART_2's line 1)
+import { familyTools } from './family-agents.js';   // families from recipes: check, save, place
 import { massingOptions, buildOption } from './program-mass.js';   // 0.8 EG.58 (bim_PART_2)
 import { askTools } from './ask-tools.js';   // 0.8 AC.8 ★ (bim_PART_2): walls_find, rooms_find, elements_above_find
 
@@ -347,6 +350,7 @@ export function modelTools(env) {
     ...autodimTools({ ...env, levels: () => snapshotModel(env.ed()).levels }),   // bim-model_PART_4: EG.20 dimension a plan by rules
     ...narrationTools(env),   // bim-model_PART_4: EG.50 narrated walkthroughs
     ...mepTools(env),   // mep_PART_2: pipe, duct, cable and lighting calculations (EG.1–EG.4)
+    ...familyTools({ ...env, level: (ref) => levelRef(env.ed(), ref) }),   // parametric families: describe, check, save, insert
     ...energyTools(env), ...carbonTools(env), ...cost5dTools(env), ...pvTools(env),   // energy_PART_2: EnergyPlus, carbon, 5D cost and solar tools (EG.13–EG.17)
     ...physTools({ ...env, phys: () => (typeof window !== 'undefined' ? window.bimcraftPhys : null) }),
     ...simTools(env),   // bim-sim_PART_2: people_run, escape_check, acoustics_check (EG.48, EG.49)
@@ -444,7 +448,8 @@ export function installAgents(modelUi, app) {
   const A = modelUi.extend({ tools: [] });
   const ed = () => A.ed();
   const settle = async (ms = 60000) => { const t0 = Date.now(); while ((A.S.busy || A.S.reloading || A.S.queue?.length) && Date.now() - t0 < ms) await new Promise((r) => setTimeout(r, 50)); };
-  C.configure({ rollback: undoRollback(async () => { await settle(); await app.undo(); await settle(); }) });   // previews of edit tools: the step the tool made is undone (AI-CONNECT-SPEC § 2.3)
+  const previews = previewRollback({ ed, settle, undo: () => app.undo(), redo: () => app.redo(), refresh: () => A.host.afterEdit(), selection: () => app.selection(), select: (keys) => app.select(keys) });
+  C.configure({ rollback: previews });   // previews of edit tools: the steps the tool made are undone (AI-CONNECT-SPEC § 2.3)
   /** One undo step through the Draw module (the plan and the 3D view follow), labelled as the assistant's. */
   const apply = async (label, op) => {
     const why = app.busy?.() || (A.S.chain?.points?.length ? 'drawing walls' : null);
@@ -536,7 +541,7 @@ export function installAgents(modelUi, app) {
   ];
   // after an edit outside the Draw module (element_set): the Properties panel shows the new value
   const refresh = () => { try { app.select([...(app.selection() || [])]); } catch (e) { /* nothing selected */ } };
-  for (const def of [...live.slice(0, 1), ...modelTools({ ed, apply, refresh, busy: () => app.busy?.() || null, index: () => app.ask?.index?.() ?? null, tasks: () => app.tasks?.() || [], frameModel: () => app.frameModel?.() || null }), ...live.slice(1)]) C.tool(def);
+  for (const def of [...live.slice(0, 1), ...modelTools({ ed, apply, refresh, busy: () => app.busy?.() || null, index: () => app.ask?.index?.() ?? null, tasks: () => app.tasks?.() || [], frameModel: () => app.frameModel?.() || null }), ...live.slice(1)]) C.tool(previews.inTurn(def));
   // 0.8 AC.8 ★ (bim_PART_2; ask-tools.js): "show me every 2-hour wall", "rooms under 70 sq ft", "what's above this ceiling". `app.ask` brings the model, the
   // property indexes, per-element boxes and the 3D highlight; without it (the contract checker, the headless core) the definitions are listed and answer "not open".
   for (const d of askTools(app.ask || { index: () => null, name: () => '' })) C.tool(d);

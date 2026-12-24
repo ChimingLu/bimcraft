@@ -5583,6 +5583,7 @@ function init(root) {
     },
     download: (blob, name, type) => fileHost.download(blob, name, type),
     undo: async () => { if (coreCommands) coreCommands.execute('undo'); else ui.undo.click(); },
+    redo: async () => { if (coreCommands) coreCommands.execute('redo'); else act('redo'); },
     busy: () => (busy ? 'opening or saving a file' : placing ? 'placing a library item' : null),   // i18n-ignore: read by the assistant
   });
   bimShell = mountBimShell({
