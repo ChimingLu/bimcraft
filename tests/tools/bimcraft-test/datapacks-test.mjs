@@ -44,6 +44,11 @@ export async function datapacksMode({ APP }) {
     ok(DP.carbonFromFile("Material,Unit,GWP\n'=cmd|x,kg,1\n", { density: 1000 }).rows[0]?.match.join().startsWith('cmd'), 'a guarded formula cell (leading quote) is read back as plain text')
     const m = CF.matchRow(r.rows, { material: 'Structural steel' });
     ok(m && m.id.includes('steel'), 'an imported row matches by its name through the existing matcher');
+    // a list in Chinese
+    const zh = DP.carbonFromFile('名稱,單位,碳足跡\n預拌混凝土,m3,300\n鋼筋,kg,1.1\nPVC塑膠管,kg,3\n', { map: { name: '名稱', unit: '單位', gwp: '碳足跡' }, source: 'x' });
+    ok(zh.rows.length === 3 && !zh.errors.length && zh.rows[1].density === 7850 && zh.rows[2].id === 'pvc' && CF.matchRow(zh.rows, { material: '預拌混凝土 210' })?.a1a3 === 300, 'Chinese names, and columns chosen by a Chinese heading; the density of 鋼筋 comes from the starter table', JSON.stringify(zh));
+    const zh2 = DP.carbonFromFile('Name,Unit,GWP\n石膏板,m2,3\n預拌混凝土,m3,310\n');
+    ok(new Set([...zh.rows, ...zh2.rows].map((x) => x.id)).size === 4 && zh2.rows[1].id === zh.rows[0].id, 'a second list does not write over other rows of the first; the same name keeps its id', JSON.stringify(zh2.rows.map((x) => x.id)));
   }
 
   console.log('== EG.17 a cost book');

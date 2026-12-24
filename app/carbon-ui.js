@@ -13,7 +13,7 @@ import { t } from './i18n.js';
 import { calcCarbonModel, readSettings, setCarbonSettings } from './carbon-calc.js';
 import { carbonCsv } from './carbon.js';
 import { carbonFromFile, IMPORT_LABEL } from './data-packs.js';
-import { STARTER_LABEL, cleanRow, tableCsv, tableJson, readTableCsv, readTableJson } from './carbon-factors.js';
+import { STARTER_LABEL, cleanRow, splitWords, tableCsv, tableJson, readTableCsv, readTableJson } from './carbon-factors.js';
 
 /** English text for every key (the language files take these; a key a file lacks falls back here). */
 export const STRINGS = {
@@ -93,7 +93,7 @@ export function mountCarbon(pane, app) {
     };
     const words = (row) => {
       const i = el('input', { type: 'text', value: row.match.join('|'), class: 'form-control form-control-sm', 'data-carbon-cell': row.id + '.match' });
-      i.addEventListener('change', () => { row.match = i.value.split('|').map((x) => x.trim()).filter(Boolean); touch(row); });
+      i.addEventListener('change', () => { row.match = splitWords(i.value).map((x) => x.trim()).filter(Boolean); touch(row); });
       return i;
     };
     const chk = (row) => { const c = el('input', { type: 'checkbox', ...(row.checked ? { checked: true } : {}), 'data-carbon-cell': row.id + '.checked' }); c.addEventListener('change', () => { row.checked = c.checked; touch(row); }); return c; };

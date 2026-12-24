@@ -17,7 +17,7 @@
  *       clear-sky ceiling the yield engine already has, said in the result.
  * Test: node bin/test-bimcraft.mjs --datapacks.
  */
-import { parseCsv, cleanRow, norm, matchRow, STARTER } from './carbon-factors.js';
+import { parseCsv, cleanRow, norm, latin, slug as slugOf, matchRow, STARTER } from './carbon-factors.js';
 import { cleanPriceRow } from './cost5d.js';
 
 export const PACK_FORMAT = 'cadcraft-data-pack';
@@ -27,7 +27,7 @@ export const IMPORT_LABEL = 'Imported from your file: unreviewed, not checked. T
 const clip = (v, n) => String(v ?? '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
 const num = (v) => { const s = String(v ?? '').replace(/[$€£,\s]/g, ''); if (s === '') return null; const n = Number(s); return Number.isFinite(n) ? n : null; };
 const unguard = (s) => (/^'[=+\-@]/.test(s) ? s.slice(1) : s);
-const slug = (s) => norm(s).replace(/ /g, '-').slice(0, 50) || 'item';
+const slug = (s) => slugOf(s, 50);
 
 export function makePack(kind, id, name, source, payload) {
   const pack = { format: PACK_FORMAT, version: 1, kind, id: slug(id), name: clip(name, 120), source: { name: clip(source?.name, 120), url: clip(source?.url, 300), license: clip(source?.license, 120), retrieved: clip(source?.retrieved, 20) } };
@@ -66,10 +66,10 @@ const SYN = {
   lab: ['labor', 'labour', 'labor cost', 'labour cost', 'bare labor', 'lab'],
 };
 function pickCols(head, map, want, syn) {
-  const h = head.map((x) => norm(x));
+  const h = head.map((x) => latin(x)), full = head.map((x) => norm(x));
   const cols = {};
   for (const k of want) {
-    if (map?.[k] !== undefined) { const i = typeof map[k] === 'number' ? map[k] : h.indexOf(norm(map[k])); cols[k] = i; continue; }
+    if (map?.[k] !== undefined) { const i = typeof map[k] === 'number' ? map[k] : full.indexOf(norm(map[k])); cols[k] = i; continue; }
     let i = -1;
     for (const s of syn[k]) { i = h.findIndex((x) => x === norm(s)); if (i >= 0 && !Object.values(cols).includes(i)) break; i = -1; }
     if (i < 0) for (const s of syn[k]) { i = h.findIndex((x, j) => x.includes(norm(s)) && !Object.values(cols).includes(j)); if (i >= 0) break; }
@@ -78,7 +78,7 @@ function pickCols(head, map, want, syn) {
   return cols;
 }
 const CARBON_UNITS = { kg: ['kg', 1], kilogram: ['kg', 1], t: ['kg', 0.001], tonne: ['kg', 0.001], tonnes: ['kg', 0.001], ton: ['kg', 0.001], m3: ['m3', 1], m2: ['m2', 1], m: ['m', 1], item: ['item', 1], piece: ['item', 1], unit: ['item', 1], ea: ['item', 1], each: ['item', 1] };
-const unitOf = (s) => { const k = norm(s).replace(/ /g, '').replace('³', '3').replace('²', '2').replace('m^3', 'm3').replace('m^2', 'm2'); return CARBON_UNITS[k] || CARBON_UNITS[String(s).trim().toLowerCase().replace('³', '3').replace('²', '2')] || null; };
+const unitOf = (s) => { const k = latin(s).replace(/ /g, '').replace('³', '3').replace('²', '2').replace('m^3', 'm3').replace('m^2', 'm2'); return CARBON_UNITS[k] || CARBON_UNITS[String(s).trim().toLowerCase().replace('³', '3').replace('²', '2')] || null; };
 
 export function carbonFromFile(text, opts = {}) {
   const all = parseCsv(text);
@@ -115,7 +115,7 @@ export function priceFromCostBook(text, opts = {}) {
   const rows = [], errors = [], seen = new Set();
   for (const r of all.slice(1, 5001)) {
     const g = (i) => (i >= 0 ? unguard(String(r.cells[i] ?? '')) : '');
-    const unit = PRICE_UNITS[norm(g(c.unit))] || PRICE_UNITS[g(c.unit).trim().toLowerCase()];
+    const unit = PRICE_UNITS[latin(g(c.unit))] || PRICE_UNITS[g(c.unit).trim().toLowerCase()];
     let id = slug(g(c.name)); for (let n = 2; seen.has(id); n++) id = slug(g(c.name)).slice(0, 44) + '-' + n; seen.add(id);
     const cl = cleanPriceRow({ id, match: [g(c.name)], classes: [], unit, density: num(g(c.density)), mat: num(g(c.mat)) ?? 0, lab: num(g(c.lab)) ?? 0, waste: opts.waste ?? 0, source: opts.source || 'your cost book', note: IMPORT_LABEL });
     if (!cl.row) { errors.push({ line: r.line, code: cl.errors[0] }); continue; }

@@ -6,6 +6,7 @@
  * elements read with their quantities, the totals, a factor chosen for one element, the settings kept in the file (one undo step, reopened), the assistant
  * tools and both panes on a stand-in DOM. Every figure is worked by hand beside its test.
  */
+import fs from 'node:fs';
 import path from 'node:path';
 
 export async function carbonMode({ APP, ROOT, WebIFC, IfcModel, quiet }) {
@@ -51,6 +52,28 @@ export async function carbonMode({ APP, ROOT, WebIFC, IfcModel, quiet }) {
     ok(hit({ material: '', name: 'Concrete slab 200' }) === 'concrete' && hit({ material: 'unobtainium', name: 'Concrete slab' }) === undefined, 'with no material the element\'s name is read; a named material that matches nothing is not rescued by the element\'s name (a Concrete wall\'s siding is not concrete)');
     const cls = [{ id: 'a', match: ['panel'], classes: ['IFCWALL'], basis: 'm2', a1a3: 1 }, { id: 'b', match: ['panel'], classes: [], basis: 'm2', a1a3: 2 }];
     ok(CF.matchRow(cls, { material: 'panel', cls: 'IFCWALLSTANDARDCASE' }).id === 'a' && CF.matchRow(cls, { material: 'panel', cls: 'IFCSLAB' }).id === 'b', 'a row limited to a class matches that class only (standard-case classes count)');
+    // Chinese and other scripts
+    const read = (l) => JSON.parse(fs.readFileSync(path.join(APP, 'lang', l + '.json'), 'utf8')), en = read('en');
+    const is = (list) => list.filter(([m, id]) => hit({ material: m }) !== id).map(([m, id]) => m + ': ' + hit({ material: m }) + ', not ' + id).join('; ');
+    const wrong = [], keys = Object.keys(en).filter((k) => /^(model|mep|res)\.mat\./.test(k));
+    for (const l of ['zh-Hant', 'zh-TW', 'zh-Hans']) { const z = read(l); for (const k of keys) if (z[k]) { const want = k === 'model.mat.cmu' ? 'block' : hit({ material: en[k] }), got = hit({ material: z[k] }); if (got !== want) wrong.push(l + ' ' + z[k] + ': ' + got + ', not ' + want); } }
+    ok(keys.length > 20 && !wrong.length, 'every material name the app writes in Chinese finds the row its English name finds (a concrete block, the block row)', wrong.join('; '));
+    let e = is([['預拌混凝土 280kgf/cm²', 'concrete'], ['鋼筋混凝土', 'concrete'], ['鋼筋', 'rebar'], ['H型鋼', 'steel'], ['不鏽鋼板', 'steel'], ['鋼琴', undefined], ['地磚', 'tile'], ['紅磚', 'brick'], ['玻璃棉', 'mineral-wool'], ['強化玻璃', 'glass'], ['瀝青混凝土', 'bitumen'],
+      ['鋁複合板', undefined], ['夾板', 'plywood'], ['實木', 'timber'], ['PVC塑膠管', 'pvc'], ['ＰＶＣ管', 'pvc'], ['水泥粉光', 'concrete'], ['空氣層', undefined]]);
+    ok(!e, 'found inside a longer name, the longest word wins (鋼筋混凝土 is concrete, 地磚 is a tile); one character only at the end of a word (鋼 in H型鋼, not in 鋼琴)', e);
+    ok(CF.matchRow(T, { name: '混凝土牆' })?.id === 'concrete' && CF.matchRow(T, { material: '壁板', name: 'Concrete wall' }) === null, 'an element\'s Chinese name is read when it has no material; a named one that matches nothing is not rescued by it');
+    const mine = (o) => ({ basis: 'm3', a1a3: 1, ...o }), pick = (own, m) => CF.matchRow(CF.mergeTable(own.map(mine)), { material: m })?.id;
+    const z1 = CF.cleanRow({ id: 'zh', match: '清水混凝土｜預鑄混凝土|ﾌﾟﾚｷｬｽﾄ', basis: 'kg', density: 2400, a1a3: 0.12 });
+    ok(z1.row?.match.join() === '清水混凝土,預鑄混凝土,プレキャスト' && pick([{ id: 'zh', match: z1.row.match }], '清水混凝土牆') === 'zh', 'a row of one\'s own in Chinese, split on | or ｜', JSON.stringify(z1));
+    ok(pick([{ id: 'c', match: ['混凝土'] }], '混凝土') === 'c' && pick([{ id: 'c', match: ['混凝土'] }], '混凝土空心磚') === 'block' && pick([{ id: 'c', match: ['c30'] }], 'C30混凝土') === 'c' && pick([{ id: 'c', match: ['ac20'] }], '瀝青混凝土 AC20') === 'c' && pick([{ id: 'c', match: ['c30'] }, { id: 'd', match: ['c30混凝土'] }], 'C30混凝土') === 'd',
+      'against a starter word: one\'s own as long goes first, a longer one of the starter\'s wins, and what one\'s own Latin keyword found before it still finds');
+    ok(pick([{ id: 'p', match: ['p yta'] }], 'Płyta 18') === 'p' && pick([{ id: 'p', match: ['płyta'] }], 'Płyta 18') === 'p' && pick([{ id: 'r', match: ['бетон'] }], 'Бетон B25') === 'r' && pick([{ id: 'r', match: ['бетон'] }], 'Железобетон') === undefined && pick([{ id: 'k', match: ['콘크리트'] }], '철근콘크리트') === 'k',
+      'a keyword saved before ("p yta") still finds "Płyta"; Russian by whole words, Korean inside a word');
+    const zr = [CF.cleanRow({ id: 'zh', match: '混凝土|磚', classes: 'IFCWALL', basis: 'm3', a1a3: 250, source: '環境部碳足跡資料庫', note: '預拌' }).row];
+    ok(JSON.stringify(CF.readTableCsv(CF.tableCsv(zr)).rows) === JSON.stringify(zr) && JSON.stringify(CF.readTableJson(CF.tableJson(zr)).rows) === JSON.stringify(zr), 'CSV and JSON round trips keep the Chinese keywords, source and note');
+    const words = CF.STARTER.flatMap((r) => r.match);
+    ok(new Set(words).size === words.length && words.every((k) => CF.norm(k) === k) && CF.STARTER.every((r) => CF.cleanRow(r).row?.match.length === r.match.length), 'no keyword stands in two starter rows, and each row passes its own check');
+    ok(CF.slug('Ready-mix concrete C30') === 'ready-mix-concrete-c30' && CF.slug('') === 'item' && /^item-[a-z0-9]+$/.test(CF.slug('混凝土')) && CF.slug('混凝土') === CF.slug(' 混凝土 ') && CF.slug('混凝土') !== CF.slug('鋼筋'), 'ids: from the Latin words as before; a Chinese name has one of its own, the same each time');
   }
 
   console.log('== EG.14 the engine (hand-worked)');
@@ -112,6 +135,11 @@ export async function carbonMode({ APP, ROOT, WebIFC, IfcModel, quiet }) {
     const p = C5.priceItems([{ id: 7, guid: 'a', cls: 'IFCSLAB', name: 'S', parts: [{ material: 'Concrete', volume: 10 }] }, { id: 8, guid: 'b', cls: 'IFCWALL', name: 'W', parts: [{ material: 'Brick', area: 10 }] }, { id: 9, guid: 'c', cls: 'IFCWALL', name: 'X', parts: [{ material: 'Glass', area: 1 }] }, { id: 10, guid: 'd', cls: 'IFCSLAB', name: 'Y', parts: [{ material: 'Concrete' }] }], rows);
     ok(near(p.byId.get(7), 1975, 1e-9) && near(p.lines[0].mat, 1575, 1e-9) && near(p.lines[0].lab, 400, 1e-9), '10 m³ × 1.05 × $150 + 10 × $40 = $1 975 (waste on the material only)');
     ok(near(p.byId.get(8), (10 / 0.09290304) * 5, 1e-2) && p.unpriced.length === 2 && p.unpriced.find((u) => u.why === 'noqty') && p.unpriced.find((u) => u.why === 'noprice'), '10 m² priced per square foot = 107.64 sf × ($2 + $3); a part with no price and a part with no quantity are listed apart');
+    const zp = [C5.cleanPriceRow({ id: 'zh', match: '混凝土｜水泥', unit: 'm3', mat: 100, lab: 0 }).row], zc = C5.readPriceCsv(C5.priceCsv(zp)).rows;
+    const z = C5.priceItems([{ id: 1, guid: 'a', cls: 'IFCSLAB', name: 'S', parts: [{ material: '預拌混凝土', volume: 2 }, { material: '石膏板', volume: 1 }] }], zc);
+    ok(zp[0]?.match.join() === '混凝土,水泥' && near(z.byId.get(1), 200, 1e-9) && z.unpriced.map((u) => u.material).join() === '石膏板', 'a price for 混凝土: kept through CSV, 2 m³ of 預拌混凝土 cost 200, the plasterboard is listed as unpriced', JSON.stringify([zp, z.lines, z.unpriced]));
+    const zt = C5.fromTakeoff({ format: 'takeoffcraft-project', items: { a: { name: '地磚', type: 'area', mat: 10000, lab: 0 }, b: { name: '夾板', type: 'area', mat: 10000, lab: 0 } } });
+    ok(zt.rows.map((r) => r.match[0]).join() === '地磚,夾板' && zt.rows[0].id !== zt.rows[1].id, 'TakeoffCraft rates with Chinese names import too', JSON.stringify(zt));
   }
 
   console.log('== EG.17 tasks, the spread and the curve');
@@ -187,6 +215,18 @@ export async function carbonMode({ APP, ROOT, WebIFC, IfcModel, quiet }) {
   ok(near(studs.total, wall.parts.find((p) => p.material === 'Wood framing').volume * 500 * 0.45, 1e-9) && near(studs.mass, wall.parts.find((p) => p.material === 'Wood framing').volume * 500, 1e-9), 'one layer by hand: wood framing volume × 500 kg/m³ × 0.45 kgCO2e/kg');
   const tot = CC.carbonTotal(w(), {});
   ok(near(tot.kg, r.res.totals.total, 1e-9) && tot.unmatched === 4 && tot.missing === 0, 'carbonTotal(w): the plain figure for the running totals matches the check', JSON.stringify(tot));
+  {   // the same house drawn in the Chinese interface: the floor's material is written as 混凝土
+    const I = await imp('i18n.js'), read = (l) => JSON.parse(fs.readFileSync(path.join(APP, 'lang', l + '.json'), 'utf8'));
+    I.init({ strings: { ...read('en'), ...read('zh-Hant') } });
+    const e2 = await quiet(IfcModel.create)(WebIFC, null);
+    await quiet((x) => e2.load(x))(new TextEncoder().encode(NM.newBuilding({ name: 'Carbon', levels: NM.stackLevels(2, 3000, (i) => 'Level ' + (i + 1)), fileName: 'c.ifc', now: new Date('2026-10-28T12:00:00Z') })));
+    const d2 = new IfcEditor(WebIFC, e2), lv = OPS.snapshotModel(d2).levels;
+    d2.modelChange(OPS.drawWalls({ storey: lv[0].guid, segs: P.map((p, i) => ({ a: p, b: P[(i + 1) % 4] })), typeKey: 'ext-2x6', topLevel: lv[1].guid, extSide: 'right' }));
+    d2.modelChange(OPS.placeFloor({ storey: lv[0].guid, seed: [2000, 2000], mode: 'room', kind: 'concrete' }));
+    I.init({ strings: read('en') });
+    const z = CC.calcCarbonModel(new ModelWriter(WebIFC, d2.api, d2.mid), { modules: ['a1a3'] }).res;
+    ok(z.rows.some((x) => x.material === '混凝土' && x.factor === 'concrete') && near(z.totals.total, r.res.totals.total, 1e-9) && z.unmatched.length === r.res.unmatched.length, 'drawn in Chinese, the same house has the same carbon', JSON.stringify([z.totals.total, r.res.totals.total, z.unmatched.map((u) => u.material)]));
+  }
   const area = CC.floorAreaOf(w());
   ok(area > 0, 'the floor area is read from the spaces or floor slabs (' + area.toFixed(1) + ' m²)');
   // a factor for one element, one undo step
@@ -313,8 +353,12 @@ export async function carbonMode({ APP, ROOT, WebIFC, IfcModel, quiet }) {
     ok(ui.state.rows.find((x) => x.id === 'concrete').a1a3 === 0.2 && ui.state.rows.find((x) => x.id === 'concrete').origin === 'edited', 'editing a figure marks the row edited');
     await click(find(pane, attr('data-carbon-add'))[0]);
     ok(ui.state.rows.some((x) => x.origin === 'yours'), 'Add a row');
+    const mineId = ui.state.rows.at(-1).id;
+    change(find(pane, attr('data-carbon-cell', mineId + '.match'))[0], '外牆壁板｜壁板');
     await click(find(pane, attr('data-carbon-save'))[0]);
     ok(CC.readSettings(w()).user.map((x) => x.id).includes('concrete') && /Saved/.test(pane.textContent), 'Save table: the changed and added rows are kept in the file');
+    const kept = CC.readSettings(w());
+    ok(kept.user.find((x) => x.id === mineId)?.match.join() === '外牆壁板,壁板' && CF.matchRow(kept.rows, { material: '白色壁板' })?.id === mineId, 'Chinese keywords typed in the pane (with a wide ｜) are kept in the file and find the material', JSON.stringify(kept.user));
     ed.undo();
     await click(find(pane, attr('data-carbon-csv'))[0]);
     ok(saved.at(-1)[0] === 'carbon-factors.csv' && saved.at(-1)[1].includes('concrete'), 'Export table (CSV)');

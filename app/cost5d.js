@@ -20,7 +20,7 @@
  *   costCsv(res, currency?) → text; costTotal(w, { rows, matched, keyBase, geometry }) → { cost, scheduled, unscheduled, unpriced }   for Studio's running totals (EG.30)
  */
 import { groupsOf, inGroup, dayText } from './ifc-4d.js';
-import { matchRow, norm, guard, unguard, cell, parseCsv } from './carbon-factors.js';
+import { matchRow, norm, slug, splitWords, guard, unguard, cell, parseCsv } from './carbon-factors.js';
 import { readElements } from './carbon-calc.js';
 import { ids } from './ifc-util.js';
 import { op } from './model-ops.js';
@@ -44,7 +44,7 @@ export function cleanPriceRow(raw) {
   if (!raw || typeof raw !== 'object') return { row: null, errors: ['row'] };
   const id = String(raw.id ?? '').trim().toLowerCase();
   if (!ID_RE.test(id)) errors.push('bad-id');
-  const match = (Array.isArray(raw.match) ? raw.match : String(raw.match ?? '').split('|')).map((k) => norm(k).slice(0, 60)).filter(Boolean);
+  const match = (Array.isArray(raw.match) ? raw.match : splitWords(raw.match)).map((k) => norm(k).slice(0, 60)).filter(Boolean);
   if (!match.length || match.length > LIMIT.keywords) errors.push('match');
   const classes = (Array.isArray(raw.classes) ? raw.classes : String(raw.classes ?? '').split('|')).map((c) => String(c).trim().toUpperCase()).filter(Boolean);
   if (classes.some((c) => !/^IFC[A-Z0-9]{3,60}$/.test(c))) errors.push('classes');
@@ -60,7 +60,6 @@ export function cleanPriceRow(raw) {
   const t = (v, max) => String(v ?? '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f‪-‮⁦-⁩]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
   return { row: { id, match, classes, unit, density: Number.isFinite(density) && density > 0 ? density : null, mat, lab, waste, source: t(raw.source, 200) || 'yours', note: t(raw.note, 300) }, errors: [] };
 }
-const slug = (s) => norm(s).replace(/ /g, '-').slice(0, 60) || 'item';
 
 export function priceJson(rows, currency = '') { return JSON.stringify({ format: FORMAT, version: 1, ...(cleanCurrency(currency) ? { currency: cleanCurrency(currency) } : {}), rows: (rows || []).map((r) => cleanPriceRow(r).row).filter(Boolean) }, null, 2); }
 export function readPriceJson(src) {
