@@ -212,7 +212,7 @@ export function modelTools(env) {
     },
     {
       name: 'walls_list', group: 'read', untrusted: true, title: 'List walls',
-      description: 'The walls on a level that BimCraft\'s Draw tools can change: GlobalId, start and end (mm, in the level\'s plan), type, thickness, height, length, and the doors and windows in each.',
+      description: 'The walls on a level that BimCraft\'s Draw tools can change: GlobalId, start and end of its centre line (mm, in the level\'s plan; a face is half the thickness to either side), type, thickness, height, length, and the doors and windows in each.',
       inputSchema: obj({ level: LEVEL }),
       run: (a) => {
         const ed = E(), l = levelRef(ed, a.level), snap = snapshotModel(ed);

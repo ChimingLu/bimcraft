@@ -30,6 +30,7 @@ const FO = await imp('family-ops.js');
 const FS = await imp('family-starters.js');
 const FA = await imp('family-agents.js');
 const FB = await imp('family-brief.js');
+const FSP = await imp('family-space.js');
 const AG = await imp('agents.js');
 const { createDispatcher } = await imp('host.js');
 const { previewRollback } = await imp('preview-rollback.js');
@@ -100,9 +101,54 @@ const basin = { format: 'cadcraft-family', version: 1, name: 'Basin', kind: 'fix
 const sink = [{ what: 'W', dim: 'width', value: 500, source: 'stated' }, { what: 'D', dim: 'depth', value: 400, source: 'stated' }, { what: 'H', dim: 'height', value: 850, source: 'stated' }];
 j = judge(basin, sink);
 ok(j.verdict === 'unverified' && only(j, 'unverified', /Connectors drain/), 'a connector nobody gave a place for: unverified', j);
-const drain = (dim, value) => judge(basin, [...sink, { what: 'Drain', of: 'drain', dim, value, source: 'stated' }]);
+const ways = [['dir', '-z'], ['system', 'san'], ['flow', 'out']].map(([dim, is]) => ({ what: 'Drain ' + dim, of: 'drain', dim, is, source: 'stated' }));
+const drain = (dim, value) => judge(basin, [...sink, ...ways, { what: 'Drain', of: 'drain', dim, value, source: 'stated' }]);
 ok(drain('z', 450).verdict === 'pass' && drain('size', 40).verdict === 'pass' && drain('y', 200).verdict === 'pass' && drain('z', 500).verdict === 'fail', 'its height and size against the list');
-ok(/A connector has x, y, z and size, not width/.test(rows(drain('width', 40), 'fail')[0]?.why) && /x is read from a connector/.test(rows(judge(basin, [...sink, { what: 'x', of: 'bowl', dim: 'x', value: 0, source: 'stated' }]), 'fail')[0]?.why), 'a measurement that does not fit what it is of: said, not guessed');
+ok(/A connector has x, y, z and size \(and dir, system, flow\), not width/.test(rows(drain('width', 40), 'fail')[0]?.why) && /x is read from a connector/.test(rows(judge(basin, [...sink, { what: 'x', of: 'bowl', dim: 'x', value: 0, source: 'stated' }]), 'fail')[0]?.why), 'a measurement that does not fit what it is of: said, not guessed');
+
+for (const [dim, is] of [['dir', '+z'], ['system', 'cw'], ['flow', 'in']]) { j = judge(basin, [...sink, ...ways.map((e) => (e.dim === dim ? { ...e, is } : e))]); ok(j.verdict === 'fail' && rows(j, 'fail').length === 1, 'a connector with the wrong ' + dim + ': a fail', j); }
+j = judge(basin, [...sink, ways[1]]);
+ok(j.verdict === 'unverified' && only(j, 'unverified', /Connector drain: dir, flow .*dir -z, flow out/), 'a connector listed without its direction: unverified, and says what it has', j);
+
+console.log('== openings');
+// a counter with a round basin let into it: what the trial of 2026-12-24 made, cut down
+const round = (r0, at, depth) => ({ op: 'extrude', plane: 'xy', at, profile: [['-' + r0, 'Depth / 2', 1], [r0, 'Depth / 2', 1]], depth, style: 'ceramic' });
+const counter = () => ({ format: 'cadcraft-family', version: 1, name: 'Counter', kind: 'furniture', host: 'none', ifc: { class: 'IfcFurniture', predefined: 'TABLE' },
+  params: [{ key: 'Width', kind: 'length', value: 600 }, { key: 'Depth', kind: 'length', value: 480 }, { key: 'Bowl', kind: 'length', value: 180 }],
+  solids: [{ id: 'side', op: 'box', x0: '-Width / 2', y0: 0, z0: 0, x1: '-Width / 2 + 18', y1: 'Depth', z1: 830, style: 'wood' }, { id: 'door', op: 'box', x0: '-Width / 2 + 18', y0: 0, z0: 0, x1: 'Width / 2', y1: 18, z1: 830, style: 'wood' },
+    { id: 'top', op: 'box', x0: '-Width / 2', y0: 0, z0: 830, x1: 'Width / 2', y1: 'Depth', z1: 850, style: 'metal' }, { id: 'hole', ...round('Bowl', 829, 22) }, { id: 'bowl', ...round('(Bowl + 10)', 690, 140) }, { id: 'hollow', ...round('Bowl', 700, 150) }],
+  booleans: [{ id: 'b1', op: 'difference', a: 'top', b: 'hole' }, { id: 'b2', op: 'difference', a: 'bowl', b: 'hollow' }] });
+const top = [['width', 600], ['depth', 480], ['height', 850]].map(([dim, value]) => ({ what: dim, dim, value, source: 'stated' }));
+const across = [{ what: 'Basin 360', of: 'hollow', dim: 'width', value: 360, source: 'stated' }], open = [...top, ...across, { what: 'Basin open', of: 'hollow', dim: 'filled', value: 0, source: 'stated' }];
+ok(judge(counter(), open).verdict === 'pass', 'a basin cut through the top and out of its bowl: a pass', judge(counter(), open).rows[0]);
+j = judge(counter(), [...top, ...across]);
+ok(j.verdict === 'unverified' && only(j, 'unverified', /Openings hollow/), 'an opening measured only as a shape: unverified', j);
+r = counter(); r.booleans.shift();
+j = judge(r, open);
+ok(j.verdict === 'fail' && /1[23](\.\d)? % of it holds material: the opening is not clear/.test(rows(j, 'fail')[0].why), 'the hole in the top left out: a fail', j.rows[0]);
+ok(judge(r, [...top, ...across]).verdict === 'unverified' && judge(r, [...top, ...across]).rows.some((q) => /^hole: almost wholly inside/.test(q.why)), 'and without a row for it, never a pass: the cutting shape lies in the top');
+r = counter(); r.solids.push({ id: 'sheet', op: 'box', x0: '-Width / 2', y0: 0, z0: 850, x1: 'Width / 2', y1: 'Depth', z1: 851, style: 'metal' }); r.solids[5].depth = 151;
+j = judge(r, [...top.slice(0, 2), { ...top[2], value: 851 }, open[4]]);
+ok(j.verdict === 'fail' && /not clear/.test(rows(j, 'fail')[0].why), 'a sheet of 1 mm over the basin is seen too: a fail', j.rows[0]);
+r = counter(); r.booleans = [];
+ok(judge(r, [...top, ...across]).verdict === 'unverified' && judge(r, open).verdict === 'fail', 'every cut left out: never a pass');
+r = counter(); r.solids[3].at = 950;
+j = judge(r, [...top, ...across]);
+ok(j.verdict === 'fail' && /b1: nothing is taken away/.test(rows(j, 'fail')[0].why), 'a cut beside its part: a fail without any row for it', j.rows[0]);
+let wn = FA.checkRecipe(counter()).warnings;
+ok(wn.some((q) => /At Bowl = 225 these parts run into each other: door and bowl/.test(q)) && !wn.some((q) => /^These parts/.test(q)), 'a basin that reaches the door when it grows: a warning at that value only', wn);
+const S = (list, booleans = []) => { const q = FM.readFamily({ ...counter(), key: 'fam-s', params: [], solids: list, booleans }); return FSP.space(FM.evaluateFamily(q.family, {})); };
+const vol = (s, b) => { let n = 0; const N1 = 60; for (let a = 0; a < N1; a++) for (let c = 0; c < N1; c++) for (let e = 0; e < N1; e++) if (s.full([b[0] + (b[3] - b[0]) * (a + 0.49) / N1, b[1] + (b[4] - b[1]) * (c + 0.51) / N1, b[2] + (b[5] - b[2]) * (e + 0.48) / N1])) n++; return n / N1 ** 3 * (b[3] - b[0]) * (b[4] - b[1]) * (b[5] - b[2]); };
+for (const [name, solid, box, want] of [
+  ['a disk', { op: 'extrude', plane: 'xz', at: 5, profile: [[-50, 0, 1], [50, 0, 1]], depth: 20 }, [-60, 0, -60, 60, 30, 60], Math.PI * 2500 * 20],
+  ['a plate with a round notch', { op: 'extrude', plane: 'yz', at: 0, profile: [[0, 0, -1], [100, 0], [100, 100], [0, 100]], depth: 10 }, [0, 0, 0, 10, 100, 100], (10000 - Math.PI * 1250) * 10],
+  ['a rod', { op: 'sweep', path: [[0, 0, 0], [0, 60, 80]], radius: 10 }, [-12, -12, -12, 12, 72, 92], Math.PI * 100 * 100],
+  ['a half ring', { op: 'revolve', plane: 'xz', at: 0, profile: [[40, 0], [60, 0], [60, 10], [40, 10]], axis: [0, 0, 0, 1], angle: 180 }, [-60, -60, 0, 60, 60, 10], Math.PI * 2000 * 10 / 2],
+  ['a full ring on the other side of its axis', { op: 'revolve', plane: 'xz', at: 0, profile: [[-60, 0], [-40, 0], [-40, 10], [-60, 10]], axis: [0, 0, 0, 1], angle: 360 }, [-60, -60, 0, 60, 60, 10], Math.PI * 2000 * 10],
+]) { const got = vol(S([{ id: 'a', style: 'wood', ...solid }]), box); ok(Math.abs(got / want - 1) < 0.02, name + ': the space it fills is its volume', [got, want]); }
+
+console.log('== where a number comes from');
+for (const source of ['derived', 'agreed']) { const list = brief(); list[2] = { ...list[2], source, how: 'half of 800' }; j = judge(bench(), list); ok(j.verdict === 'pass' && j.sources[source] === 1 && j.sources.stated === 3 && j.rows.some((q) => q.how === 'half of 800'), source + ': a match passes, is counted and shows how', j.sources); }
 
 console.log('== what every family has to meet');
 r = bench(); r.solids[0].x0 = -600; r.solids[0].x1 = 600; r.solids[1].path = r.solids[1].path.map((p, i) => [i < 2 ? -540 : 540, p[1], p[2]]);
@@ -162,8 +208,19 @@ allowed = ['read', 'edit'];
 x = await call('family_insert', { family: key, size: '1800', at: [{ x: 0, y: 0 }, { x: 4000, y: 300, rot: 37 }], level: 'Level 2' });
 const [g1] = x.v.placed;
 x = await call('family_check', { key, expect: brief() });
-const put = (v) => (v?.rows || []).filter((q) => q.check === 'Placed in the model');
+ok(x.v.verdict === 'unverified' && x.v.rows[0].check === 'Where 2 placed ones stand' && x.v.counts.unverified === 1, 'placed, and nobody said where they belong: not a pass', x.text);
+const where = [{ what: 'first', source: 'stated', size: '1800', level: 'Level 2', covers: [-900, 0, 900, 400], rot: 0 }, { what: 'turned', source: 'derived', how: 'from the slanted wall', covers: x.v.rows.find((q) => q.rot === 37).covers, rot: 37 }];
+x = await call('family_check', { key, expect: brief(), places: where });
+const put = (v) => (v?.rows || []).filter((q) => q.check === 'Shape as placed');
 ok(x.v.verdict === 'pass' && put(x.v).length === 2 && put(x.v).every((q) => q.measured.join() === '1800,400,450' && q.size === '1800'), 'both placed ones measured from their meshes, the turned one too: 1800 × 400 × 450', x.text);
+for (const [change, re, m] of [[{ covers: [-800, 0, 1000, 400] }, /it covers -900, 0, 900, 400/, '100 mm beside its spot'], [{ rot: 180 }, /it is turned 0/, 'turned round on the same spot'], [{ level: 'Level 1' }, /it is on Level 2/, 'on another level'], [{ size: '1200' }, /its size is 1800/, 'in another size']]) {
+  x = await call('family_check', { key, expect: brief(), places: [{ ...where[0], ...change }, where[1]] });
+  ok(x.v.verdict === 'fail' && x.v.counts.fail === 1 && re.test(x.v.rows[0].why), m + ': a fail', x.v.rows[0]);
+}
+x = await call('family_check', { key, expect: brief(), places: [{ ...where[0], rot: undefined }, where[1]] });
+ok(x.v.verdict === 'unverified' && /no rot/.test(x.v.rows[0].why), 'a place without its turn: unverified', x.v.rows[0]);
+x = await call('family_check', { key, expect: brief(), places: [...where, { ...where[0], what: 'third' }] });
+ok(x.v.verdict === 'fail' && /None is left/.test(x.v.rows[0].why), 'one that was never placed: a fail', x.v.rows[0]);
 await call('elements_move', { guids: [g1], by: [0, 0, 200] }).then((q) => { if (q.bad) console.log('  (elements_move: ' + q.text.slice(0, 200) + ')'); });
 x = await call('family_check', { key, expect: brief() });
 ok(x.v.verdict === 'unverified' && put(x.v).some((q) => q.guid === g1 && /200 mm above Level 2/.test(q.why)), 'one lifted off its level: unverified, and said', put(x.v));
@@ -176,6 +233,19 @@ ed.undo();
 x = await call('walls_add', { points: [[0, 8000], [6000, 12500]] });
 const wall = x.v.walls[0];
 for (const f of ['door-single', 'win-fixed']) await call('family_insert', { family: f, wall, offset: f === 'win-fixed' ? 4000 : 800 });
+x = await call('family_check', { key: 'door-single', expect: [{ what: 'W', dim: 'width', value: 914.4, source: 'stated' }, { what: 'H', dim: 'height', value: 2032, source: 'stated' }], places: [{ what: 'door', source: 'stated', wall, offset: 800 }] });
+ok(x.v.verdict === 'pass', 'a door at its offset in its wall: a pass', x.v.rows[0]);
+x = await call('family_check', { key: 'door-single', places: [{ what: 'door', source: 'stated', wall, offset: 900 }] });
+ok(x.v.verdict === 'fail' && /at 800/.test(x.v.rows[0].why), 'at another offset: a fail', x.v.rows[0]);
+x = await call('family_save', { recipe: { ...counter(), key: 'fam-counter' } });
+await call('family_insert', { family: 'fam-counter', at: [{ x: 9000, y: 0, rot: 30 }] });
+x = await call('family_check', { key: 'fam-counter', expect: open });
+ok(put(x.v).length === 1 && put(x.v)[0].result === 'pass', 'the placed mesh is open where the family is', x.v.rows[0]);
+// the cut gone from the recipe, the element not drawn again: the same outside, another inside
+ed.modelChange(OPS.op((w) => { FO.familyWriter(w); const fam = clone(FM.familyFor(w, 'fam-counter')); fam.booleans.shift(); fam.solids = fam.solids.filter((s) => s.id !== 'hole'); FM.storeFamily(w, fam, { update: true }); return { id: null, ids: [] }; }), { label: 'test' });
+x = await call('family_check', { key: 'fam-counter', expect: top });
+ok(put(x.v)[0].result === 'fail' && /points differ/.test(put(x.v)[0].why), 'a mesh of the same size with another opening: a fail', put(x.v));
+ed.undo();
 const oGuid = OPS.snapshotModel(ed).openings.find((o) => o.kind === 'door').guid;
 ed.modelChange(OPS.changeOpening(oGuid, { hand: 'b', face: 'right' }), { label: 'flip' });
 for (const [f, w, h] of [['door-single', 914.4, 2032], ['win-fixed', 1219.2, 1219.2]]) {
@@ -193,6 +263,9 @@ for (const [a, re, why] of [
   [{}, /one of them/, 'neither a recipe nor a key'], [{ recipe: bench(), key }, /one of them/, 'both'], [{ key: 'fam-none' }, /no family "fam-none"/, 'an unknown key'],
   [{ recipe: bench(), expect: [{ what: 'Depth', dim: 'depth', source: 'stated' }] }, /"Depth" has a dim without a value/, 'a dim without a value'], [{ recipe: bench(), expect: [{ what: 'Depth', value: 400, source: 'stated' }] }, /a value without a dim/, 'a value without a dim'],
   [{ recipe: bench(), expect: [{ what: 'Depth', dim: 'depth', value: 400 }] }, /source/, 'a number without its source'], [{ recipe: bench(), expect: [{ what: 'Depth', dim: 'depth', value: 400, source: 'measured by me' }] }, /source|stated/, 'a source that is none'],
+  [{ recipe: bench(), expect: [{ what: 'Drain', of: 'd', dim: 'dir', value: 3, source: 'stated' }] }, /as a word in is/, 'a direction as a number'], [{ recipe: bench(), expect: [{ what: 'Drain', of: 'd', dim: 'dir', is: 'back', source: 'stated' }] }, /use one of \+x/, 'a direction that is none'],
+  [{ recipe: bench(), expect: [{ what: 'Hole', dim: 'filled', value: 0, source: 'stated' }] }, /name the solid/, 'filled of nothing'], [{ recipe: bench(), expect: [{ what: 'Depth', dim: 'depth', value: 400, source: 'derived' }] }, /without how/, 'derived without how'],
+  [{ key, places: [{ what: 'one', source: 'stated', rot: 0 }] }, /no place/, 'a place without one'], [{ recipe: bench(), places: where }, /key of a saved family/, 'places with a recipe'],
 ]) { x = await call('family_check', a); ok(x.bad && re.test(x.text), why + ': refused', x.text); }
 const d0 = createDispatcher({ server: { name: 'bimcraft', title: 'BimCraft', version: 'test' }, allowed: () => ['read'] });
 for (const q of FA.familyTools({ ed: () => null, apply: async () => null, level: () => null })) d0.tool(q);

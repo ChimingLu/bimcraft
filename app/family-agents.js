@@ -33,8 +33,9 @@ import { readFamily, evaluateFamily, familyIndex, familyFor, evalCtx, inputParam
 import { readMaterials } from './project-materials.js';
 import { SYMBOL_FIELDS } from './family-symbol.js';
 import { usesOf } from './family-edit.js';
-import { measure, measurePlaced, standing, sizeOf, r1 } from './family-measure.js';
-import { judge, procedure, EXPECT } from './family-brief.js';
+import { PLACED_MAX, measure, measurePlaced, standing, sizeOf, r1 } from './family-measure.js';
+import { space } from './family-space.js';
+import { judge, procedure, EXPECT, PLACES, halfRow } from './family-brief.js';
 import { starterRecipe, STARTER_KEYS } from './family-starters.js';
 import { readFamilies, familyFile, familyWriter, importFamily, saveFamily, newSize, placeFamilies, joinJournals } from './family-ops.js';
 import { placeOpening, snapshotModel } from './model-ops.js';
@@ -153,6 +154,7 @@ export function checkRecipe(given, { w = null } = {}) {
   const at = (values) => evaluateFamily(fam, values, ctx);
 
   const floor = fam.host !== 'wall';
+  const shares = new Map();   // finished parts that share space at some size
   let sunk = false;
   const below = (box, where) => { if (floor && !sunk && box && box[2] < -0.5) { sunk = true; warnings.push(where + ' it goes ' + r1(-box[2]) + ' mm below the floor (z = 0).'); } };
   for (const z of fam.sizes?.length ? fam.sizes : [{ values: {} }]) {
@@ -161,10 +163,16 @@ export function checkRecipe(given, { w = null } = {}) {
     const box = measure(ev);
     if (!box) { errors.push('At the size "' + name + '" every solid is hidden: there is nothing to draw.'); continue; }
     sizes.push({ name, values, size: sizeOf(box), from: box.slice(0, 3).map(r1) });
-    evals.push({ name, ev, box });
+    const sp = space(ev), idle = sp.idleCuts(), buried = sp.buried(), clash = sp.clashes();
+    evals.push({ name, ev, box, sp, idle, buried });
+    if (idle.length) warnings.push('At the size "' + name + '" these cuts take nothing away: ' + some(idle) + '.');
+    if (buried.length) warnings.push('At the size "' + name + '" these parts lie almost wholly inside other parts: ' + some(buried) + '. If one is meant as an opening, cut it with a boolean.');
+    for (const [a, b] of clash) { if (!shares.has(a + ' ' + b)) shares.set(a + ' ' + b, [a, b]); }
     below(box, 'At the size "' + name + '"');
     if (floor && box[2] > 0.5 && fam.ifc.class !== 'IfcLightFixture') warnings.push('At the size "' + name + '" it starts ' + r1(box[2]) + ' mm above the floor: right for something hung on a wall, else bring it down to z = 0.');
   }
+
+  if (shares.size) warnings.push('These parts run into each other: ' + some([...shares.values()].map((x) => x.join(' and '))) + '. Right for a pane set in its frame; else move one, or cut it.');
 
   // the materials as drawn: a solid's own, or the one its parameter has at each size
   const used = evals.flatMap((z) => [...z.ev.solids.values()].filter((x) => x.material).map((x) => [x.material, x.name || x.id]));
@@ -187,6 +195,10 @@ export function checkRecipe(given, { w = null } = {}) {
         for (const k of Object.keys(was)) if (now[k] !== was[k]) drives.add(k);
         tried.push({ value: v, size: sizeOf(box) });
         below(box, 'At ' + p.key + ' = ' + v);
+        if (!now.solids || now.solids === was.solids) continue;
+        const sp = space(ev), hit = sp.clashes().filter(([a, b]) => !shares.has(a + ' ' + b)).map(([a, b]) => a + ' and ' + b), idle = sp.idleCuts().filter((id) => !evals.some((z) => z.idle.includes(id)));
+        if (hit.length) warnings.push('At ' + p.key + ' = ' + v + ' these parts run into each other: ' + some(hit) + '. Tell the person how far ' + p.key + ' can go, or let the parts follow it.');
+        if (idle.length) warnings.push('At ' + p.key + ' = ' + v + ' these cuts take nothing away: ' + some(idle) + '.');
       }
       parameters.push({ key: p.key, kind: p.kind, value: base[p.key], drives: [...drives], tried });
       const bad = tried.find((x) => x.refused);
@@ -293,15 +305,17 @@ export function familyTools(env) {
     },
     {
       name: 'family_check', group: 'read', untrusted: true, title: 'Check a family recipe',
-      description: 'Tries a family recipe without saving it, or with key checks a saved family and measures what is placed from it. With expect, the sizes it has to have and where each comes from, it gives a verdict: pass, fail or unverified, row by row, within 1 mm; unverified is not a pass. Also: errors, notKept (fields BimCraft would replace or leave out), every size measured in millimetres, and every parameter flexed to other values with what it drives.',
-      inputSchema: obj({ recipe: { ...RECIPE, description: 'A recipe to try, as family_describe gives its format. Or give key.' }, key: str('Instead of a recipe: the key of a family in the model, to check what was saved and what is placed.'), expect: EXPECT }),
+      description: 'Tries a family recipe without saving it, or with key checks a saved family and what is placed from it. With expect (sizes, openings, connectors) and places (where it has to stand), each with its source, it gives a verdict row by row, within 1 mm: pass, fail or unverified, which is not a pass. Also: errors, notKept (fields BimCraft would replace or leave out), every size measured, every parameter flexed with what it drives, and warnings such as cuts that miss or parts that run into each other.',
+      inputSchema: obj({ recipe: { ...RECIPE, description: 'A recipe to try, as family_describe gives its format. Or give key.' }, key: str('Instead of a recipe: the key of a family in the model, to check what was saved and what is placed.'), expect: EXPECT, places: PLACES }),
       run: (a) => {
         if (!a.recipe === !a.key) throw new ToolError('invalid_argument', 'Give a recipe to try or the key of a saved family, one of them.', { next: ['Call family_describe for the keys and the recipe format.'] });
-        const half = (a.expect || []).find((e) => (e.dim === undefined) !== (e.value === undefined));
-        if (half) throw new ToolError('invalid_argument', '"' + half.what + '" has ' + (half.dim ? 'a dim without a value' : 'a value without a dim') + '.', { next: ['Give both, or neither for something that cannot be measured.'] });
+        const half = halfRow(a.expect, a.places);
+        if (half) throw new ToolError('invalid_argument', half, { next: ['Correct that row and call again (family_describe, procedure).'] });
+        if (a.places && !a.key) throw new ToolError('invalid_argument', 'places is about what stands in the model: give the key of a saved family with it, not a recipe.', { next: ['Save and place the family first.'] });
         const w = a.key ? W() : maybeW(), saved = a.key ? family(w, a.key) : null;
         const { family: fam, evals, missing, ...found } = checkRecipe(saved ? familyFile(w, a.key) : a.recipe, { w }), placed = saved ? measurePlaced(E(), w, saved) : [];
-        return { checked: saved ? 'the saved family' : 'the recipe', ...judge({ ...found, family: fam, evals, missing }, a.expect, placed), ...found };
+        const more = saved && placed.length >= PLACED_MAX ? sizesOf(w, a.key).reduce((n, z) => n + z.placed, 0) - placed.length : 0;
+        return { checked: saved ? 'the saved family' : 'the recipe', ...judge({ ...found, family: fam, evals, missing, more }, a.expect, placed, a.places), ...found };
       },
     },
     {

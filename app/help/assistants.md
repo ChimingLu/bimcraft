@@ -34,8 +34,8 @@ Each change an assistant makes is one step in **Changes**, named "Assistant: …
 
 BimCraft gives the assistant a way of working and judges the result itself, so "checked" is not only the assistant's word:
 
-1. It writes down what the family has to be before it makes it: each size, and where the number comes from. You said it, it was measured in a model, it was judged from a picture, or the assistant chose it.
-2. BimCraft measures the family and compares it with that list, to 1 mm. Each row is a **pass**, a **fail** or **unverified**.
+1. It writes down what the family has to be before it makes it: each size, and where the number comes from. You said it, it follows from what you said, you agreed to it, it was measured in a model, it was judged from a picture, or the assistant chose it.
+2. BimCraft measures the family and compares it with that list, to 1 mm. It also looks whether openings are really open, which way pipe connections face, and whether each placed one stands where it should. Each row is a **pass**, a **fail** or **unverified**.
 3. It has three rounds to correct what fails. After that it has to stop and tell you what is still off.
 4. A second look reads the family as saved, and measures what is placed from its shape in the model. Ask for a new assistant with only **Read** ticked for this, so that the one who made it does not check its own work.
 

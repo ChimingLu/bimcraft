@@ -374,7 +374,7 @@ ok(P.length === 4 && P.every((q, i) => q.guid === x.v.placed[i]) && P.map((q) =>
 ok(P[0].covers.join() === '550,500,1450,950' && P[1].covers.join() === '4550,50,5000,950', 'the middle of the front edge at the point, the depth to the north, turned about it', JSON.stringify(P));
 ok(P.every((q, i) => [0, 1, 3, 4].every((k, j) => near(q.covers[j], boxes[i][k], 1))), 'covers is what the meshes cover, turned ones too', JSON.stringify([P.map((q) => q.covers), boxes]));
 x = await call('family_check', { key: 'fam-cupboard' });
-const put = x.v.rows.filter((q) => q.check === 'Placed in the model');
+const put = x.v.rows.filter((q) => q.check === 'Shape as placed');
 ok(put.length === 6 && put.filter((q) => q.level === 'Level 2').length === 4 && put.some((q) => q.at.join() === '5000,5000' && q.rot === 270), 'the second look sees the level, the point and the turn of each', JSON.stringify(put));
 
 console.log('== what it is made of, in the IFC');

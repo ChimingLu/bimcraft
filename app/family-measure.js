@@ -7,9 +7,11 @@
  *   measure(ev)               → [x0, y0, z0, x1, y1, z1] | null   an evaluated family's box: what a cut takes away or a hidden solid does not count
  *   measureSolid(ev, id)      → the box of one solid (all copies of a repeated one) before cuts | null (hidden) | undefined (no such solid)
  *   sizeOf(box)               → [width, depth, height] | null
- *   measurePlaced(ed, w, fam) → [{ guid, size, level, lift, at, rot, drawn, mesh }]   every placed element (up to PLACED_MAX): its size as the recipe draws it and
+ *   solidBox(s)               → the box of one evaluated solid
+ *   measurePlaced(ed, w, fam) → [{ guid, size, level, lift, at, rot, covers, wall, offset, drawn, mesh, wrong }]   every placed element (up to PLACED_MAX): its size as the recipe draws it and
  *                             as its mesh has it, both along the element's own axes; lift = how far it is off its level; at = [x, y] and rot: where its origin
- *                             stands in the level's plan (all four null in a wall)
+ *                             stands in the level's plan, covers = the plan rectangle it takes up (all five null in a wall); wall, offset: the wall's guid and where along it
+ *                             (null on a floor); wrong = { filled, open }: points of the recipe's shape the mesh has material at and should not, or the other way round
  *   standing(w, guids, box)   → [{ guid, x, y, z, rot, covers }]   where furniture and fixtures stand, read back from the model: their origin in the level's plan,
  *                             and the plan rectangle [x0, y0, x1, y1] a family of this box (measure) covers there
  */
@@ -17,6 +19,7 @@ import { evaluateFamily, evalCtx, arcPoints, planeTo3 } from './family-model.js'
 import { readFamilyElements } from './family-ops.js';
 import { snapshotModel } from './model-ops.js';
 import { productTriangles, val } from './ifc-util.js';
+import { space } from './family-space.js';
 
 export const PLACED_MAX = 50;
 export const r1 = (v) => Math.round(v * 10) / 10 + 0;   // + 0: never −0
@@ -37,7 +40,7 @@ function outline(pts) {
   });
   return out;
 }
-function solidBox(s) {
+export function solidBox(s) {
   if (s.op === 'box') return s.box.slice();
   const b = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
   if (s.op === 'sweep') {   // a rod per straight piece: it reaches its radius across itself, and stops flat at its ends
@@ -69,8 +72,7 @@ const turn = (deg) => (r1(deg) % 360 + 360) % 360;
 export function standing(w, guids, box) {
   const want = new Set(guids);
   return readFamilyElements(w).filter((e) => want.has(e.guid)).map((e) => {
-    const a = e.rot * Math.PI / 180, c = Math.cos(a), s = Math.sin(a), ps = [[0, 1], [3, 1], [3, 4], [0, 4]].map(([i, j]) => [e.x + box[i] * c - box[j] * s, e.y + box[i] * s + box[j] * c]);
-    return { guid: e.guid, x: r1(e.x), y: r1(e.y), z: r1(e.z), rot: turn(e.rot), covers: [Math.min, Math.max].flatMap((f) => [0, 1].map((k) => r1(f(...ps.map((p) => p[k]))))) };
+    return { guid: e.guid, x: r1(e.x), y: r1(e.y), z: r1(e.z), rot: turn(e.rot), covers: coversAt(box, e.x, e.y, e.rot) };
   });
 }
 export const sizeOf = (b) => (b ? [r1(b[3] - b[0]), r1(b[4] - b[1]), r1(b[5] - b[2])] : null);
@@ -81,28 +83,53 @@ export function measureSolid(ev, id) {
   return ids.map((k) => ev.solids.get(k)).filter((s) => s.visible).reduce((b, s) => join(b, solidBox(s)), null);
 }
 
+/** The plan rectangle a box covers when its origin stands at (x, y), turned by rot degrees. */
+function coversAt(box, x, y, rot) {
+  const a = rot * Math.PI / 180, c = Math.cos(a), s = Math.sin(a), ps = [[0, 1], [3, 1], [3, 4], [0, 4]].map(([i, j]) => [x + box[i] * c - box[j] * s, y + box[i] * s + box[j] * c]);
+  return [Math.min, Math.max].flatMap((f) => [0, 1].map((k) => r1(f(...ps.map((p) => p[k])))));
+}
+/** How often the surface is passed on the way up from p, in minus out: not 0 = inside (parts that overlap count more than once). */
+function wound(T, x, y, z) {
+  let n = 0;
+  for (let i = 0; i < T.length; i += 9) {
+    const ax = T[i], ay = T[i + 1], bx = T[i + 3], by = T[i + 4], cx = T[i + 6], cy = T[i + 7];
+    if (x < Math.min(ax, bx, cx) || x > Math.max(ax, bx, cx) || y < Math.min(ay, by, cy) || y > Math.max(ay, by, cy)) continue;
+    const d = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay);
+    if (Math.abs(d) < 1e-9) continue;
+    const s = ((x - ax) * (cy - ay) - (cx - ax) * (y - ay)) / d, t = ((bx - ax) * (y - ay) - (x - ax) * (by - ay)) / d;
+    if (s >= 0 && t >= 0 && s + t < 1 && T[i + 2] + s * (T[i + 5] - T[i + 2]) + t * (T[i + 8] - T[i + 2]) > z) n += Math.sign(d);
+  }
+  return n;
+}
 /** A placed element's width, depth and height from its own mesh: its triangles turned back to the element's axes (only the turn counts, so a model
- *  shifted to its origin measures the same). */
-function meshSize(ed, id) {
+ *  shifted to its origin measures the same). With the recipe's evaluation also what the mesh fills and leaves open, laid on the recipe by its lowest corner. */
+function meshOf(ed, id, ev, box) {
   const { api, mid } = ed, lp = api.GetLine(mid, id, false)?.ObjectPlacement?.value;
   if (!lp) return null;
-  const M = api.GetWorldTransformMatrix(mid, lp), { positions: pos } = productTriangles(api, mid, id, 1);   // 1: millimetres
+  const M = api.GetWorldTransformMatrix(mid, lp), { positions: pos, indices } = productTriangles(api, mid, id, 1);   // 1: millimetres
   if (!pos.length) return null;
+  const T = new Float64Array(indices.length * 3), turned = new Float64Array(pos.length);
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
-  for (let i = 0; i < pos.length; i += 3) for (let k = 0; k < 3; k++) { const v = pos[i] * M[k * 4] + pos[i + 1] * M[k * 4 + 1] + pos[i + 2] * M[k * 4 + 2]; if (v < lo[k]) lo[k] = v; if (v > hi[k]) hi[k] = v; }
-  return hi.map((v, k) => r1(v - lo[k]));
+  for (let i = 0; i < pos.length; i += 3) for (let k = 0; k < 3; k++) { const v = pos[i] * M[k * 4] + pos[i + 1] * M[k * 4 + 1] + pos[i + 2] * M[k * 4 + 2]; turned[i + k] = v; if (v < lo[k]) lo[k] = v; if (v > hi[k]) hi[k] = v; }
+  const size = hi.map((v, k) => r1(v - lo[k]));
+  if (!ev || !box) return { size, wrong: null };
+  indices.forEach((q, i) => { for (let k = 0; k < 3; k++) T[i * 3 + k] = turned[q * 3 + k] - lo[k] + box[k]; });
+  const wrong = { filled: 0, open: 0 };
+  for (const { p, full } of space(ev).probes()) if ((wound(T, ...p) !== 0) !== full) wrong[full ? 'open' : 'filled']++;
+  return { size, wrong };
 }
 export function measurePlaced(ed, w, fam) {
-  const at = (values, extra) => { const ev = evaluateFamily(fam, values, evalCtx(w, extra)); return ev.ok ? measure(ev) : null; };
+  const at = (values, extra) => { const ev = evaluateFamily(fam, values, evalCtx(w, extra)); return ev.ok ? { ev, box: measure(ev) } : null; };
   if (fam.host === 'wall') {
     const snap = snapshotModel(ed);
     return snap.openings.filter((o) => o.family === fam.key).slice(0, PLACED_MAX).map((o) => {
       const wall = snap.walls.find((x) => x.id === o.wall);
-      return { guid: o.guid, size: o.sizeName, level: null, lift: null, at: null, rot: null, drawn: sizeOf(at({ ...o.values, ...o.instance }, { wallThickness: wall?.t, face: o.face === 'right' ? -1 : 1 })), mesh: meshSize(ed, o.id) };
+      const d = at({ ...o.values, ...o.instance }, { wallThickness: wall?.t, face: o.face === 'right' ? -1 : 1 }), m = meshOf(ed, o.id, d?.ev, d?.box);
+      return { guid: o.guid, size: o.sizeName, level: null, lift: null, at: null, rot: null, covers: null, wall: wall?.guid ?? null, offset: r1(o.offset), drawn: sizeOf(d?.box), mesh: m?.size ?? null, wrong: m?.wrong ?? null };
     });
   }
   return readFamilyElements(w).filter((e) => e.family === fam.key).slice(0, PLACED_MAX).map((e) => {
-    const box = at({ ...e.values, ...e.instance });
-    return { guid: e.guid, size: e.size, level: e.storey ? String(val(w.api.GetLine(w.mid, e.storey, false)?.Name) ?? '') : null, lift: r1(e.z), at: [r1(e.x), r1(e.y)], rot: turn(e.rot), drawn: sizeOf(box), mesh: meshSize(ed, e.id) };
+    const d = at({ ...e.values, ...e.instance }), box = d?.box, m = meshOf(ed, e.id, d?.ev, box);
+    return { guid: e.guid, size: e.size, level: e.storey ? String(val(w.api.GetLine(w.mid, e.storey, false)?.Name) ?? '') : null, lift: r1(e.z), at: [r1(e.x), r1(e.y)], rot: turn(e.rot), covers: box ? coversAt(box, e.x, e.y, e.rot) : null, wall: null, offset: null, drawn: sizeOf(box), mesh: m?.size ?? null, wrong: m?.wrong ?? null };
   });
 }
