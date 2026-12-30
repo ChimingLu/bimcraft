@@ -628,6 +628,10 @@ export function mountFamilies(modelUi) {
     remove(items) { return removeFamilyElements(items.map((i) => i.guid)); },
     openFamily,
   });
+  // the Build menu is longer than most screens and Families is near its end: an open menu gets the height left below it, and scrolls
+  const fitMenus = () => { for (const m of A.root.querySelectorAll('.bc-mb-more[open] > .bc-mb-menu')) m.style.maxHeight = Math.max(160, window.innerHeight - m.getBoundingClientRect().top - 8) + 'px'; };
+  A.root.addEventListener('toggle', (e) => { if (e.target.matches?.('.bc-mb-more')) fitMenus(); }, true);
+  window.addEventListener('resize', fitMenus);
   for (const b of A.root.querySelectorAll('[data-fam-list]')) b.addEventListener('click', () => { b.closest('details')?.removeAttribute('open'); if (!A.ed()) { A.host.status(t('model.needs.ifc')); return; } openList(); });
   const api = { openLibrary, sync3d, grips3d: () => g3 && { n: g3.list.length, ids: g3.list.map((x) => x.id) }, openFamily, editFamily, openNew, openList, openFile, startPlace, saveFile, saveIfc, read };
   if (typeof window !== 'undefined') window.bimcraftFamilies = { state: R, api };   // for tests

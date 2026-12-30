@@ -861,6 +861,7 @@ html:not(.cc-compact) .bc-mb-tools, html:not(.cc-compact) .bc-mb-layout, html:no
 .bc-mb-more:has([data-mtool][aria-pressed="true"]) > summary { background: var(--ink); color: var(--sheet); }
 .bc-mb-menu { position: absolute; z-index: 5; top: calc(100% + .2rem); left: 0; display: grid; gap: .2rem; min-width: 12rem; padding: .3rem; background: var(--sheet); border: var(--pen-1) solid var(--ink); border-radius: var(--radius); }
 .bc-mb-menu .bc-tool { justify-content: flex-start; width: 100%; }
+.bc-mb-menu { overflow-y: auto; overscroll-behavior: contain; }   /* a long menu scrolls: family-ui.js gives it the height left below it */
 .bc-rf-edges { list-style: none; margin: 0; padding: 0; display: grid; gap: .25rem; }
 .bc-rf-edges li { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; }
 .bc-rf-edges .bc-mb-select { max-width: 8rem; }
