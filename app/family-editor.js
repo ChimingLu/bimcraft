@@ -433,6 +433,18 @@ export function openFamilyEditor({ root, t, units, recipe, values, starter = fal
       v.camera.far = Math.max(v.camera.far, v.camera.position.distanceTo(v.controls.target) * 20);
       v.camera.updateProjectionMatrix(); v.controls.update(); v.render();
     }
+    if (!E.drag && !v.box.isEmpty()) {   // (a handle being dragged must not run from the pointer)
+      // a family grown taller or wider stays in sight: the camera goes with its middle and its size, from the side it was turned to
+      const mid = v.box.getCenter(v.camera.position.clone()), r2 = Math.max(v.box.min.distanceTo(v.box.max) / 2, 0.05), was = E.framed;
+      if (was && (was.mid.distanceTo(mid) > 1e-4 || Math.abs(was.r - r2) > 1e-4)) {
+        const back = v.camera.position.clone().sub(v.controls.target).multiplyScalar(r2 / was.r);
+        v.controls.target.add(mid).sub(was.mid);
+        v.camera.position.copy(v.controls.target).add(back);
+        v.camera.far = Math.max(v.camera.far, back.length() * 20);
+        v.camera.updateProjectionMatrix(); v.controls.update(); v.render();
+      }
+      E.framed = { mid, r: r2 };
+    }
     if (stateEl()) stateEl().textContent = t('fam.ed.drawn', { kb: Math.max(1, Math.round(r.bytes.length / 1024)) });
     if (E.err && !E.drag) say('');
     drawHandles();
